@@ -1,33 +1,51 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}{{ q or "Search" }}{% endblock %}
 {% block content %}
-<div class="search-hero">
-  {% if not res %}<h1>Crawl<span style="color:var(--accent)">X</span> Search</h1>
-  <p class="subtitle">{{ "{:,}".format(stats.ok) }} pages from {{ stats.hosts }} websites indexed · BM25 relevance + PageRank</p>{% endif %}
+<div class="search-hero" {% if res %}style="padding-top:10px"{% endif %}>
+  {% if not res %}<div class="eyebrow">Intelligent search</div>
+  <h1>Search the <span class="grad-text">crawled web</span></h1>
+  <p class="subtitle"><span data-count="{{ stats.ok }}">0</span> pages from {{ stats.hosts }} websites · BM25 relevance × PageRank</p>{% endif %}
   <form class="search-box" action="/search">
-    <input type="search" name="q" value="{{ q }}" placeholder="Search crawled pages…  (try “quoted phrases” or site:host)" autofocus>
+    <div class="input-wrap">
+      <span class="s-ico">{{ icon("search") }}</span>
+      <input type="search" name="q" value="{{ q }}" placeholder="Try: consensus raft · &quot;neural network&quot; · site:host" data-autocomplete {{ "autofocus" if not res }}>
+    </div>
     {% if site %}<input type="hidden" name="site" value="{{ site }}">{% endif %}
     <button class="btn">Search</button>
   </form>
+  {% if not res and keywords %}
+  <div class="presets" style="justify-content:center;margin-top:20px">
+    <span class="help" style="align-self:center">Popular:</span>
+    {% for k in keywords[:14] %}<a class="chip" href="/search?q={{ k.word | urlencode }}">{{ k.word }}</a>{% endfor %}
+  </div>
+  {% endif %}
 </div>
 
 {% if res %}
 <div class="grid side section">
   <div class="results">
-    <p class="help">About {{ res.total }} result{{ "s" if res.total != 1 }} ({{ res.took_ms | fmt(1) }} ms){% if res.mode == "browse" %} · browsing by PageRank{% endif %}{% if res.mode == "any term" %} · no page had every word, showing pages with any of them{% endif %}{% if site %} · only <span class="mono">{{ site }}</span> <a href="/search?q={{ q | urlencode }}">(clear)</a>{% endif %}</p>
+    {% if suggestion %}<div class="dym">Did you mean <a href="/search?q={{ suggestion | urlencode }}"><b><i>{{ suggestion }}</i></b></a>?</div>{% endif %}
+    <p class="help">About <b>{{ res.total }}</b> result{{ "s" if res.total != 1 }} ({{ res.took_ms | fmt(1) }} ms){% if res.mode == "browse" %} · browsing by PageRank{% endif %}{% if res.mode == "any term" %} · no page had every word, showing pages with any of them{% endif %}{% if site %} · only <span class="mono">{{ site }}</span> <a href="/search?q={{ q | urlencode }}">(clear)</a>{% endif %}</p>
+    {% set top = (res.results[0].score if res.results else 1) or 1 %}
     {% for r in res.results %}
+    {% set local = r.host.startswith("127.0.0.1") or r.host.startswith("localhost") %}
     <div class="result">
-      <div class="r-url">{{ r.url }}</div>
-      {% if r.host.startswith("127.0.0.1") or r.host.startswith("localhost") %}
-      <a class="r-title" href="/pages/{{ r.id }}">{{ r.title }}</a>
-      {% else %}
-      <a class="r-title" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a>
-      {% endif %}
+      <div class="r-url"><span class="favicon" data-host="{{ r.host }}">{{ r.host[:1] | upper }}</span>{{ r.url }}</div>
+      <a class="r-title" href="{{ '/pages/%d' % r.id if local else r.url }}" {% if not local %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ r.title }}</a>
       <div class="r-snippet">{{ r.snippet_html | safe }}</div>
-      <div class="r-meta">score {{ r.score | fmt(2) }} · bm25 {{ r.bm25 | fmt(2) }} · pagerank {{ r.pagerank | fmt(5) }} · <a href="/pages/{{ r.id }}">cached copy &amp; links</a></div>
+      <div class="r-meta">
+        <span title="text relevance (blue) and PageRank boost (cyan)" class="score-bar"><i class="t" style="width:{{ (r.bm25 / top * 70)|round }}%"></i><i class="p" style="width:{{ ((r.score - r.bm25) / top * 70)|round }}%"></i></span>
+        <span>score {{ r.score | fmt(2) }}</span>
+        <a href="/pages/{{ r.id }}">cached copy &amp; links</a>
+        <details class="explain"><summary>why this result?</summary>
+          <div class="box">bm25 relevance = {{ r.bm25 | fmt(3) }}  (title ×10, headings ×5, description ×4, url ×3, body ×1)<br>
+          pagerank = {{ r.pagerank | fmt(6) }}<br>
+          final = bm25 × (1 + 0.35 · ln(1 + PR · N)) = <b>{{ r.score | fmt(3) }}</b></div></details>
+      </div>
     </div>
     {% else %}
-    <div class="empty">No pages match “{{ q }}”.</div>
+    <div class="empty">No pages match “{{ q }}”.{% if suggestion %} Try <a href="/search?q={{ suggestion | urlencode }}">{{ suggestion }}</a>.{% endif %}</div>
     {% endfor %}
     {% if res.pages > 1 %}
     <div class="pager">
@@ -40,16 +58,17 @@
     </div>
     {% endif %}
   </div>
-  <div>
+  <div class="grid" style="align-content:start">
     {% if res.hosts %}
     <div class="card"><h3>Filter by website</h3>
-      {% for h in res.hosts %}<div class="facet"><a class="mono" href="/search?q={{ q | urlencode }}&site={{ h.host | urlencode }}">{{ h.host }}</a><span>{{ h.count }}</span></div>{% endfor %}
+      {% for h in res.hosts %}<div class="facet"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%;flex:none"></i><a class="mono" href="/search?q={{ q | urlencode }}&site={{ h.host | urlencode }}">{{ h.host }}</a></span><b>{{ h.count }}</b></div>{% endfor %}
     </div>
     {% endif %}
-    <div class="card section"><h3>Search tips</h3>
-      <p class="help">All words must match (prefix match: <code>paral</code> finds <em>parallel</em>). Use <code>"exact phrase"</code>, or <code>site:host</code> to restrict to one website. Results rank by BM25 text relevance (title weighted 10×) multiplied by a PageRank boost.</p>
+    <div class="card"><h3>Search tips</h3>
+      <p class="help" style="margin:0">All words must match, and prefixes work (<code>paral</code> finds <em>parallel</em>). Use <code>"exact phrase"</code>, or <code>site:host</code> to search one website. Results are ranked by BM25 text relevance multiplied by a PageRank boost; open “why this result?” to see the maths.</p>
     </div>
   </div>
 </div>
 {% endif %}
+<script>document.querySelectorAll("[data-host]").forEach(el => el.style.background = CX.hostColor(el.dataset.host));</script>
 {% endblock %}

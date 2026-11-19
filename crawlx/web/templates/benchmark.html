@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}Performance{% endblock %}
 {% block content %}
 <h1>Performance analysis</h1>
@@ -18,10 +19,28 @@ the Karp–Flatt serial fraction and load imbalance, for static and dynamic load
       {% endif %}{% endfor %}
     </div>
     <div class="grid cols-2">
-      <div class="card"><h3>Speedup</h3><div class="chart-box"><canvas id="c-speedup"></canvas></div></div>
+      <div class="card"><h3>Speedup <span class="help">(dotted lines = Amdahl fit)</span></h3><div class="chart-box"><canvas id="c-speedup"></canvas></div></div>
       <div class="card"><h3>Efficiency</h3><div class="chart-box"><canvas id="c-eff"></canvas></div></div>
       <div class="card"><h3>Throughput (pages/s)</h3><div class="chart-box"><canvas id="c-thr"></canvas></div></div>
       <div class="card"><h3>Load imbalance (max/mean pages)</h3><div class="chart-box"><canvas id="c-imb"></canvas></div></div>
+    </div>
+    <div class="card section">
+      <div class="card-head"><h3>Amdahl's law simulator</h3><span class="right help">drag the sliders · dots are your measurements</span></div>
+      <div class="grid cols-2">
+        <div>
+          <div class="slider-row"><label for="sim-f" style="margin:0">Serial fraction f</label><input type="range" id="sim-f" min="0" max="0.5" step="0.005" value="{{ (R.series.values()|map(attribute='serial_fraction')|select|list|first) or 0.05 }}"><output id="o-f"></output></div>
+          <div class="slider-row"><label for="sim-p" style="margin:0">Max workers p</label><input type="range" id="sim-p" min="2" max="128" step="1" value="32"><output id="o-p"></output></div>
+          <div class="slider-row"><label for="sim-o" style="margin:0">Overhead / worker</label><input type="range" id="sim-o" min="0" max="0.02" step="0.0005" value="0"><output id="o-o"></output></div>
+          <dl class="kv" style="margin-top:14px">
+            <dt>Amdahl limit S(∞)</dt><dd id="sim-limit"></dd>
+            <dt>Speedup at p</dt><dd id="sim-at"></dd>
+            <dt>Efficiency at p</dt><dd id="sim-eff"></dd>
+            <dt>Gustafson (scaled)</dt><dd id="sim-gus"></dd>
+          </dl>
+          <p class="help">Amdahl: S(p) = 1 / (f + (1−f)/p + c·p), where c is a per-worker coordination cost. Gustafson: S(p) = p − f·(p − 1), for when the problem grows with the number of workers.</p>
+        </div>
+        <div class="chart-box"><canvas id="c-sim"></canvas></div>
+      </div>
     </div>
     <div class="card section">
       <h3>Benchmark #{{ current.id }} results</h3>
@@ -52,10 +71,39 @@ the Karp–Flatt serial fraction and load imbalance, for static and dynamic load
       const ideal = { label: "ideal (linear)", data: ws.map(w => ({ x: w, y: w })), borderColor: CX.css("--muted"), borderDash: [5, 4], pointRadius: 0 };
       const amdahl = keys.filter(k => R.series[k].amdahl.length).map((k, i) => ({ label: `Amdahl fit ${k}`,
         data: R.series[k].amdahl.map(a => ({ x: a.workers, y: a.speedup })), borderColor: CX.palette[keys.indexOf(k)], borderDash: [2, 3], pointRadius: 0, borderWidth: 1 }));
-      CX.chart("c-speedup", { type: "line", data: { datasets: line("speedup", [ideal, ...amdahl]) }, options: opts("speedup", 0) });
+      const sOpts = opts("speedup", 0);
+      sOpts.plugins = { legend: { labels: { filter: it => !it.text.startsWith("Amdahl fit") } } };
+      CX.chart("c-speedup", { type: "line", data: { datasets: line("speedup", [ideal, ...amdahl]) }, options: sOpts });
       CX.chart("c-eff", { type: "line", data: { datasets: line("efficiency") }, options: opts("efficiency", 0) });
       CX.chart("c-thr", { type: "line", data: { datasets: line("throughput") }, options: opts("pages / s", 0) });
       CX.chart("c-imb", { type: "line", data: { datasets: line("imbalance_pages") }, options: opts("max / mean", 1) });
+
+      // Amdahl / Gustafson simulator
+      const measured = keys.map((k, i) => ({ label: "measured " + k, type: "scatter", data: R.runs.filter(r => r.series === k).map(r => ({ x: r.workers, y: r.speedup })),
+        backgroundColor: CX.palette[i], borderColor: CX.palette[i], pointRadius: 5 }));
+      const sim = CX.chart("c-sim", { type: "line", data: { datasets: [
+        { label: "Amdahl", data: [], borderColor: CX.palette[0], pointRadius: 0 },
+        { label: "Gustafson", data: [], borderColor: CX.palette[2], borderDash: [5, 4], pointRadius: 0 },
+        { label: "ideal", data: [], borderColor: CX.css("--faint"), borderDash: [2, 3], pointRadius: 0, borderWidth: 1 }, ...measured] },
+        options: { parsing: false, plugins: { legend: { position: "bottom" } }, scales: { x: { type: "linear", min: 1, title: { display: true, text: "workers (p)" } }, y: { min: 0, title: { display: true, text: "speedup" } } } } });
+      const $ = id => document.getElementById(id);
+      function update() {
+        const f = +$("sim-f").value, P = +$("sim-p").value, c = +$("sim-o").value;
+        $("o-f").textContent = f.toFixed(3); $("o-p").textContent = P; $("o-o").textContent = c.toFixed(4);
+        const am = p => 1 / (f + (1 - f) / p + c * p), gu = p => p - f * (p - 1);
+        const xs = Array.from({ length: P }, (_, i) => i + 1);
+        sim.data.datasets[0].data = xs.map(p => ({ x: p, y: am(p) }));
+        sim.data.datasets[1].data = xs.map(p => ({ x: p, y: gu(p) }));
+        sim.data.datasets[2].data = [{ x: 1, y: 1 }, { x: P, y: P }];
+        sim.options.scales.x.max = P; sim.options.scales.y.max = Math.max(4, Math.min(P, gu(P)) * 1.05);
+        sim.update();
+        $("sim-limit").textContent = f > 0 ? (1 / f).toFixed(1) + "×" : "unbounded";
+        $("sim-at").textContent = am(P).toFixed(2) + "× with " + P + " workers";
+        $("sim-eff").textContent = (am(P) / P * 100).toFixed(1) + " %";
+        $("sim-gus").textContent = gu(P).toFixed(1) + "×";
+      }
+      ["sim-f", "sim-p", "sim-o"].forEach(id => $(id).addEventListener("input", update));
+      update();
     });
     </script>
   {% elif current and current.status == "running" %}

@@ -8,11 +8,12 @@ import threading
 from typing import Dict, Optional
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ..config import MODES, STRATEGIES, CrawlConfig
+from .. import insights
 from ..engine import CrawlEngine
 from ..search import search
 from ..storage import Database
@@ -45,6 +46,7 @@ class JobManager:
         self.db = db
         self.engines: Dict[int, CrawlEngine] = {}
         self.bench_progress: Dict[int, dict] = {}
+        self.races: Dict[int, object] = {}
         self.lock = threading.Lock()
 
     def start_crawl(self, config: CrawlConfig) -> int:
@@ -69,6 +71,24 @@ class JobManager:
     def running(self) -> int:
         with self.lock:
             return sum(1 for e in self.engines.values() if e.status in ("created", "running"))
+
+    def start_race(self, workers: int, pages: int, strategy: str, mode: str) -> dict:
+        from ..race import Race
+        if SERVERLESS:
+            mode = "threads"
+            pages = min(pages, 80)
+        race = Race(workers=workers, pages=pages, strategy=strategy, mode=mode).start()
+        with self.lock:
+            self.races[race.id] = race
+            for old in sorted(self.races)[:-5]:      # keep the last few races only
+                self.races.pop(old, None)
+        if SERVERLESS:
+            race.wait(timeout=50)                    # serverless: finish inside the request
+        return race.snapshot()
+
+    def race(self, race_id: int):
+        with self.lock:
+            return self.races.get(race_id)
 
     def start_benchmark(self, params: dict) -> int:
         from ..benchmark import run_benchmark
@@ -124,10 +144,13 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ pages
     @app.get("/", response_class=HTMLResponse)
-    def index(request: Request):
-        return render(request, "index.html", stats=db.stats(), jobs_list=db.list_jobs(12),
+    def index(request: Request, error: str = ""):
+        latest = next((b for b in db.list_benchmarks(5) if b["status"] == "finished"), None)
+        best = (latest or {}).get("results", {}).get("best") if latest else None
+        return render(request, "index.html", stats=db.stats(), jobs_list=db.list_jobs(10),
                       hosts=db.top_hosts(8), modes=MODES, strategies=STRATEGIES,
-                      running=jobs.running(), defaults=CrawlConfig())
+                      running=jobs.running(), defaults=CrawlConfig(), error=error, best=best,
+                      keywords=insights.overview(db)["keywords"][:36])
 
     @app.post("/crawl")
     def start_crawl(seeds: str = Form(""), mode: str = Form("threads"), workers: str = Form("4"),
@@ -148,7 +171,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
                 max_per_domain=_int(max_per_domain, 2, 1, 64), same_domain=bool(same_domain),
                 respect_robots=bool(respect_robots)).validate()
         except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            from urllib.parse import quote
+            return RedirectResponse(f"/?error={quote(str(exc))}", status_code=303)
         job_id = jobs.start_crawl(cfg)
         return RedirectResponse(f"/jobs/{job_id}", status_code=303)
 
@@ -162,14 +186,17 @@ def create_app(db_path: str | None = None) -> FastAPI:
     @app.get("/search", response_class=HTMLResponse)
     def search_page(request: Request, q: str = "", page: int = 1, site: str = ""):
         res = search(db, q, page=max(1, page), host=site or None) if (q.strip() or site) else None
-        return render(request, "search.html", q=q, res=res, site=site, stats=db.stats())
+        suggestion = insights.did_you_mean(db, q) if res is not None and q.strip() else None
+        keywords = insights.overview(db)["keywords"][:24] if res is None else []
+        return render(request, "search.html", q=q, res=res, site=site, stats=db.stats(),
+                      suggestion=suggestion, keywords=keywords)
 
     @app.get("/pages/{page_id}", response_class=HTMLResponse)
     def page_detail(request: Request, page_id: int):
         page = db.get_page(page_id)
         if not page:
             raise HTTPException(404, "page not found")
-        return render(request, "page.html", page=page)
+        return render(request, "page.html", page=page, related=insights.related_pages(db, page))
 
     @app.get("/benchmark", response_class=HTMLResponse)
     def benchmark_page(request: Request, id: Optional[int] = None):
@@ -200,6 +227,19 @@ def create_app(db_path: str | None = None) -> FastAPI:
         bench_id = jobs.start_benchmark(params)
         return RedirectResponse(f"/benchmark?id={bench_id}", status_code=303)
 
+    @app.get("/race", response_class=HTMLResponse)
+    def race_page(request: Request):
+        return render(request, "race.html")
+
+    @app.get("/graph", response_class=HTMLResponse)
+    def graph_page(request: Request, job: Optional[int] = None):
+        return render(request, "graph.html", job=job, stats=db.stats())
+
+    @app.get("/insights", response_class=HTMLResponse)
+    def insights_page(request: Request, job: Optional[int] = None):
+        return render(request, "insights.html", data=insights.overview(db, job), stats=db.stats(),
+                      job=job, jobs_list=db.list_jobs(30))
+
     @app.get("/about", response_class=HTMLResponse)
     def about(request: Request):
         return render(request, "about.html")
@@ -220,6 +260,48 @@ def create_app(db_path: str | None = None) -> FastAPI:
             "frontier": s.get("frontier", {}), "timeline": s.get("timeline", []), "recent": s.get("recent", []),
             "summary": s, "config": job["config"], "error": s.get("error"),
         })
+
+    @app.get("/api/jobs/{job_id}/export")
+    def api_export(job_id: int, format: str = "csv", text: bool = False):
+        if not db.get_job(job_id):
+            raise HTTPException(404, "job not found")
+        fmt = "json" if format == "json" else "csv"
+        body = insights.export_pages(db, fmt, job_id=job_id, with_text=text)
+        return Response(body, media_type="application/json" if fmt == "json" else "text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="crawlx-job-{job_id}.{fmt}"'})
+
+    @app.get("/api/export")
+    def api_export_all(format: str = "csv", text: bool = False):
+        fmt = "json" if format == "json" else "csv"
+        return Response(insights.export_pages(db, fmt, with_text=text),
+                        media_type="application/json" if fmt == "json" else "text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="crawlx-pages.{fmt}"'})
+
+    @app.post("/api/race")
+    def api_race(payload: dict):
+        mode = payload.get("mode") if payload.get("mode") in ("threads", "processes") else "threads"
+        strategy = payload.get("strategy") if payload.get("strategy") in STRATEGIES else "dynamic"
+        return jobs.start_race(_int(payload.get("workers"), 8, 2, 32), _int(payload.get("pages"), 60, 10, 200),
+                               strategy, mode)
+
+    @app.get("/api/race/{race_id}")
+    def api_race_status(race_id: int):
+        race = jobs.race(race_id)
+        if race is None:
+            raise HTTPException(404, "race not found")
+        return race.snapshot()
+
+    @app.get("/api/graph")
+    def api_graph(limit: int = 250, job: Optional[int] = None):
+        return insights.link_graph(db, max(10, min(limit, 600)), job)
+
+    @app.get("/api/insights")
+    def api_insights(job: Optional[int] = None):
+        return insights.overview(db, job)
+
+    @app.get("/api/suggest")
+    def api_suggest(q: str = ""):
+        return insights.suggest(db, q)
 
     @app.post("/api/jobs/{job_id}/stop")
     def api_stop(job_id: int):

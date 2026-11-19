@@ -1,10 +1,17 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}Job {{ job.id }}{% endblock %}
 {% block content %}
 <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
   <h1>Crawl job #{{ job.id }}</h1>
   <span class="pill" id="status">{{ job.status }}</span>
-  <button class="btn danger" id="stop-btn" style="margin-left:auto;display:none">Stop crawl</button>
+  <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn danger small" id="stop-btn" style="display:none">{{ icon("stop") }} Stop crawl</button>
+    <a class="btn small secondary" href="/api/jobs/{{ job.id }}/export?format=csv">{{ icon("download") }} CSV</a>
+    <a class="btn small secondary" href="/api/jobs/{{ job.id }}/export?format=json">{{ icon("download") }} JSON</a>
+    <a class="btn small secondary" href="/graph?job={{ job.id }}">{{ icon("graph") }} Graph</a>
+    <a class="btn small secondary" href="/insights?job={{ job.id }}">{{ icon("pie") }} Insights</a>
+  </span>
 </div>
 <p class="subtitle">{{ job.mode }} · {{ job.workers }} worker(s) · {{ job.strategy }} load balancing ·
   max {{ job.config.max_pages }} pages, depth {{ job.config.max_depth }} ·
@@ -17,6 +24,11 @@
   <div class="tile"><div class="label">Frontier</div><div class="value" id="k-queued">0</div><div class="hint" id="k-flight">0 in flight</div></div>
   <div class="tile"><div class="label">Load imbalance</div><div class="value" id="k-imb">–</div><div class="hint">max / mean pages (1 = perfect)</div></div>
   <div class="tile"><div class="label">Work steals</div><div class="value" id="k-steals">0</div><div class="hint">dynamic balancing</div></div>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <div class="card-head"><h3>Worker lanes</h3><span class="right help">what each worker is fetching right now · bar = pages done compared with the busiest worker</span></div>
+  <div class="lanes" id="lanes"></div>
 </div>
 
 <div class="grid cols-2">
@@ -94,6 +106,14 @@ function render(s) {
     charts.parts.data.datasets[0].data = f.partition_sizes || [];
     charts.parts.update();
   }
+  const total = Math.max(1, ...pages);
+  const active = s.active || [];
+  document.getElementById("lanes").innerHTML = w.map((x, i) => {
+    const url = active[i];
+    return `<div class="lane ${url ? "busy" : ""}"><span class="wid">W${x.worker_id}</span>
+      <div class="track"><div class="fill" style="width:${(x.pages / total * 100).toFixed(1)}%"></div>
+      <div class="url">${url ? CX.esc(url) : (s.status === "running" ? "waiting for work…" : "idle")}</div></div>
+      <span class="cnt">${x.pages}${x.steals ? ` <span class="help">(${x.steals}↻)</span>` : ""}</span></div>`; }).join("");
   document.getElementById("worker-rows").innerHTML = w.map(x => `<tr><td>W${x.worker_id}</td>
     <td class="num">${x.pages}</td><td class="num">${x.errors}</td><td class="num">${x.busy_s.toFixed(2)}</td>
     <td class="num">${x.pages ? (x.fetch_ms / x.pages).toFixed(0) : "–"}</td><td class="num">${x.steals}</td>

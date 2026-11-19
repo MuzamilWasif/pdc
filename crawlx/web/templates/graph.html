@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Link graph{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Web structure</div><h1>Link graph</h1>
+  <p class="subtitle">The most important crawled pages and the links between them. Bigger circles have a higher PageRank; colours show websites. Drag to pan, scroll to zoom, click a page to open it.</p></div>
+  <div class="actions">
+    <div class="seg" id="limit"><button data-v="100">100</button><button data-v="250" class="on">250</button><button data-v="500">500</button></div>
+  </div>
+</div>
+<div class="card flush">
+  <div class="graph-wrap" id="wrap">
+    <canvas id="g"></canvas>
+    <div class="graph-tip" id="tip"></div>
+    <div class="graph-controls"><button class="btn small secondary" id="reheat">Shake</button><button class="btn small secondary" id="fit">Re-centre</button></div>
+  </div>
+</div>
+<div class="card section"><div class="card-head"><h3>Websites</h3><span class="right help" id="gstats"></span></div><div class="graph-legend" id="legend"></div></div>
+
+<script>
+const canvas = document.getElementById("g"), ctx = canvas.getContext("2d"), tip = document.getElementById("tip");
+let nodes = [], edges = [], view = { x: 0, y: 0, k: 1 }, alpha = 1, hover = null, drag = null, W = 0, H = 0, autoFit = true;
+const dpr = window.devicePixelRatio || 1;
+function resize() { const r = canvas.getBoundingClientRect(); W = r.width; H = r.height; canvas.width = W * dpr; canvas.height = H * dpr; }
+async function load(limit) {
+  const g = await (await fetch(`/api/graph?limit=${limit}{{ '&job=' ~ job if job }}`)).json();
+  const prs = g.nodes.map(n => n.pagerank), maxPr = Math.max(...prs, 1e-9), minPr = Math.min(...prs, maxPr);
+  const hostIdx = Object.fromEntries(g.hosts.map((h, i) => [h, i]));
+  const col = h => CX.palette[hostIdx[h] % CX.palette.length];
+  const byId = {};
+  nodes = g.nodes.map((n, i) => { const a = i * 2.4, r = 20 + 8 * Math.sqrt(i);
+    return byId[n.id] = { ...n, x: Math.cos(a) * r, y: Math.sin(a) * r, vx: 0, vy: 0, r: 3.5 + 10 * Math.pow((n.pagerank - minPr) / ((maxPr - minPr) || 1), 0.7), c: col(n.host), deg: 0 }; });
+  edges = g.edges.map(([a, b]) => [byId[a], byId[b]]).filter(e => e[0] && e[1]);
+  edges.forEach(([a, b]) => { a.deg++; b.deg++; });
+  document.getElementById("legend").innerHTML = g.hosts.map(h => `<span><i style="background:${col(h)}"></i>${CX.esc(h)}</span>`).join("");
+  document.getElementById("gstats").textContent = `${nodes.length} pages · ${edges.length} links`;
+  alpha = 1; autoFit = true;
+}
+function step() {
+  if (alpha < 0.005) return;
+  const n = nodes.length, rep = 2600;
+  for (let i = 0; i < n; i++) { const a = nodes[i];
+    for (let j = i + 1; j < n; j++) { const b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01;
+      if (d2 > 250000) continue; const f = rep / d2 * alpha, d = Math.sqrt(d2); dx /= d; dy /= d;
+      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
+  for (const [a, b] of edges) { const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1, f = (d - 70) * 0.03 * alpha;
+    a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; }
+  for (const p of nodes) { if (p === drag?.node) continue; const g = p.deg ? 0.0025 : 0.02; p.vx -= p.x * g * alpha; p.vy -= p.y * g * alpha;
+    p.vx *= 0.82; p.vy *= 0.82; p.x += p.vx; p.y += p.vy; }
+  alpha *= 0.988;
+}
+function fitTarget() { const ext = nodes.map(p => Math.max(Math.abs(p.x), Math.abs(p.y)) + p.r).sort((a, b) => a - b);
+  const m = Math.max(1, ext[Math.floor(ext.length * 0.97)] || 1);   // ignore the few outliers
+  return Math.min(3, Math.max(0.15, (Math.min(W, H) / 2 - 24) / m)); }
+function draw() {
+  if (autoFit && nodes.length) { const k = fitTarget(); view.k += (k - view.k) * 0.12; view.x *= 0.88; view.y *= 0.88; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+  ctx.translate(W / 2 + view.x, H / 2 + view.y); ctx.scale(view.k, view.k);
+  const near = hover ? new Set(edges.filter(e => e[0] === hover || e[1] === hover).flatMap(e => e)) : null;
+  ctx.lineWidth = 0.6 / view.k;
+  for (const [a, b] of edges) {
+    const hot = hover && (a === hover || b === hover);
+    ctx.strokeStyle = hot ? CX.css("--accent") : (CX.isDark() ? "rgba(160,170,255,.16)" : "rgba(40,50,120,.14)");
+    if (hot) ctx.lineWidth = 1.6 / view.k;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    if (hot) ctx.lineWidth = 0.6 / view.k;
+  }
+  for (const p of nodes) {
+    ctx.globalAlpha = near && !near.has(p) && p !== hover ? 0.25 : 1;
+    ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.283); ctx.fill();
+    if (p === hover) { ctx.lineWidth = 2.5 / view.k; ctx.strokeStyle = CX.css("--text"); ctx.stroke(); }
+  }
+  ctx.globalAlpha = 1;
+  if (view.k > 1.6) { ctx.fillStyle = CX.css("--muted"); ctx.font = `${11 / view.k}px Inter, sans-serif`;
+    for (const p of nodes) if (p.r > 6 || near?.has(p)) ctx.fillText((p.title || p.url).slice(0, 40), p.x + p.r + 3 / view.k, p.y + 3 / view.k); }
+}
+function loop() { step(); draw(); requestAnimationFrame(loop); }
+function toWorld(ex, ey) { const r = canvas.getBoundingClientRect(); return { x: (ex - r.left - W / 2 - view.x) / view.k, y: (ey - r.top - H / 2 - view.y) / view.k }; }
+function pick(ex, ey) { const w = toWorld(ex, ey); let best = null, bd = Infinity;
+  for (const p of nodes) { const d = Math.hypot(p.x - w.x, p.y - w.y); if (d < p.r + 4 / view.k && d < bd) { bd = d; best = p; } } return best; }
+function fit() { autoFit = true; }
+canvas.addEventListener("pointerdown", e => { autoFit = false; const n = pick(e.clientX, e.clientY); drag = { node: n, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add("dragging"); });
+canvas.addEventListener("pointermove", e => {
+  if (drag) { const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy; if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    if (drag.node) { const w = toWorld(e.clientX, e.clientY); drag.node.x = w.x; drag.node.y = w.y; alpha = Math.max(alpha, 0.3); }
+    else { view.x = drag.vx + dx; view.y = drag.vy + dy; } return; }
+  hover = pick(e.clientX, e.clientY);
+  if (hover) { const r = canvas.parentElement.getBoundingClientRect();
+    tip.innerHTML = `<b>${CX.esc(hover.title || hover.url)}</b><br><span class="mono help">${CX.esc(hover.url)}</span><br><span class="help">PageRank ${hover.pagerank.toFixed(5)} · ${hover.deg} links · depth ${hover.depth}</span>`;
+    tip.style.display = "block"; tip.style.left = Math.min(e.clientX - r.left + 14, r.width - 330) + "px"; tip.style.top = (e.clientY - r.top + 14) + "px"; }
+  else tip.style.display = "none";
+});
+canvas.addEventListener("pointerup", e => { canvas.classList.remove("dragging"); if (drag && !drag.moved && drag.node) location.href = "/pages/" + drag.node.id; drag = null; });
+canvas.addEventListener("pointerleave", () => { hover = null; tip.style.display = "none"; });
+canvas.addEventListener("wheel", e => { e.preventDefault(); autoFit = false; const r = canvas.getBoundingClientRect(), f = Math.exp(-e.deltaY * 0.0015);
+  const mx = e.clientX - r.left - W / 2, my = e.clientY - r.top - H / 2;
+  view.x = mx - (mx - view.x) * f; view.y = my - (my - view.y) * f; view.k *= f; }, { passive: false });
+document.getElementById("reheat").onclick = () => { alpha = 1; for (const p of nodes) { p.vx += (Math.random() - .5) * 8; p.vy += (Math.random() - .5) * 8; } };
+document.getElementById("fit").onclick = () => fit();
+document.querySelectorAll("#limit button").forEach(b => b.onclick = () => { document.querySelectorAll("#limit button").forEach(x => x.classList.toggle("on", x === b)); load(+b.dataset.v); });
+window.addEventListener("resize", resize);
+resize(); load(250); loop();
+</script>
+{% endblock %}

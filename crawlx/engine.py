@@ -111,6 +111,7 @@ class CrawlEngine:
         self.summary: Optional[dict] = None
         self.error: Optional[str] = None
         self.recent: List[dict] = []          # last pages, for the live dashboard
+        self.current: List[Optional[str]] = [None] * self.config.workers   # URL each worker is on
 
     # -------------------------------------------------------------- public
     def run(self) -> dict:
@@ -172,6 +173,7 @@ class CrawlEngine:
             "workers": workers, "frontier": self.frontier.snapshot(),
             "timeline": self.timeline[-400:], "recent": recent,
             "stored": self.writer.written if self.writer else 0,
+            "active": list(self.current),
             "config": self.config.to_dict(), "error": self.error,
         }
 
@@ -199,6 +201,8 @@ class CrawlEngine:
                                 "ms": record.get("fetch_ms")})
             if len(self.recent) > 50:
                 del self.recent[:-50]
+        if self.current[worker_id] == task.url:
+            self.current[worker_id] = None
         self.frontier.task_done(task)                   # only after links were added
 
     def _sample(self) -> None:
@@ -225,6 +229,7 @@ class CrawlEngine:
                     task = self.frontier.pop(worker_id)      # blocks on the condition variable
                     if task is None:
                         return
+                    self.current[worker_id] = task.url
                     try:
                         record = crawl_task(fetcher, task, self.config.store_text_chars)
                     except Exception as exc:
@@ -273,6 +278,7 @@ class CrawlEngine:
                         if task is None:
                             break
                         outstanding[wid][task.url] = task
+                        self.current[wid] = task.url
                         task_queues[wid].put(_task_tuple(task))
                 if self.frontier.finished():
                     break

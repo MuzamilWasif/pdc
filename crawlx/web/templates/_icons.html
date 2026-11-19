@@ -1,0 +1,22 @@
+{% macro icon(name) -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{%- if name == "spider" -%}<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.9 4.9l2.9 2.9M16.2 16.2l2.9 2.9M4.9 19.1l2.9-2.9M16.2 7.8l2.9-2.9"/>
+{%- elif name == "zap" -%}<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>
+{%- elif name == "search" -%}<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>
+{%- elif name == "graph" -%}<circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M7.3 7.2 10.5 16M16.7 7.2 13.5 16M7.5 6h9"/>
+{%- elif name == "chart" -%}<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/>
+{%- elif name == "pie" -%}<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>
+{%- elif name == "info" -%}<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>
+{%- elif name == "home" -%}<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/>
+{%- elif name == "moon" -%}<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+{%- elif name == "play" -%}<path d="m6 4 14 8-14 8z"/>
+{%- elif name == "download" -%}<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>
+{%- elif name == "stop" -%}<rect x="6" y="6" width="12" height="12" rx="2"/>
+{%- elif name == "cpu" -%}<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
+{%- elif name == "turtle" -%}<path d="M4 15c0-4 3.6-7 8-7s8 3 8 7z"/><path d="M6 15v3M18 15v3M20 12h2"/>
+{%- elif name == "rocket" -%}<path d="M5 15c-1.5 1.3-2 5-2 5s3.7-.5 5-2"/><path d="M9 15l-3-3c1.7-4.6 5.4-8.3 12-9 0 0 .4 6.7-9 12z"/><circle cx="15" cy="9" r="1.5"/>
+{%- elif name == "layers" -%}<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>
+{%- elif name == "github" -%}<path d="M9 19c-4 1.5-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}

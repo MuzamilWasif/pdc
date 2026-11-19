@@ -55,3 +55,62 @@ def test_benchmark_produces_metrics():
     assert by[("dynamic", 4)]["imbalance_pages"] <= by[("static", 4)]["imbalance_pages"] + 0.25
     assert set(result["series"]) == {"threads/static", "threads/dynamic"}
     assert "speedup" in format_table(result)
+
+
+def test_v2_features(tmp_path, sites):
+    client = TestClient(create_app(str(tmp_path / "v2.db")))
+    r = client.post("/api/crawl", json={"seeds": sites.urls, "max_pages": 60, "max_depth": 4, "delay": 0,
+                                        "max_per_domain": 4, "workers": 4})
+    job = r.json()["job_id"]
+    assert wait_for(client, job)["status"] == "finished"
+
+    for path in ("/race", "/graph", "/insights", f"/insights?job={job}", f"/graph?job={job}"):
+        assert client.get(path).status_code == 200, path
+
+    g = client.get("/api/graph", params={"limit": 50}).json()
+    assert 0 < len(g["nodes"]) <= 50 and g["edges"] and g["hosts"]
+    ids = {n["id"] for n in g["nodes"]}
+    assert all(a in ids and b in ids for a, b in g["edges"])
+
+    ins = client.get("/api/insights").json()
+    assert sum(h["pages"] for h in ins["hosts"]) == 60
+    assert ins["keywords"] and ins["status"] and ins["depth"] and ins["top_pages"]
+
+    sugg = client.get("/api/suggest", params={"q": "artic"}).json()
+    assert sugg and all("text" in s for s in sugg)
+    assert client.get("/api/suggest", params={"q": "a"}).json() == []
+
+    csv_text = client.get(f"/api/jobs/{job}/export", params={"format": "csv"}).text
+    assert csv_text.startswith("id,url") and len(csv_text.splitlines()) == 61
+    data = client.get(f"/api/jobs/{job}/export", params={"format": "json", "text": True}).json()
+    assert len(data) == 60 and "text" in data[0]
+
+    page_id = client.get("/api/search", params={"q": "article"}).json()["results"][0]["id"]
+    assert "Related pages" in client.get(f"/pages/{page_id}").text
+
+    r = client.post("/crawl", data={"seeds": "", "mode": "threads"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/?error=")
+
+
+def test_did_you_mean(tmp_path, sites):
+    from crawlx.config import CrawlConfig
+    from crawlx.engine import CrawlEngine
+    from crawlx.insights import did_you_mean
+    from crawlx.storage import Database
+
+    db = Database(str(tmp_path / "d.db"))
+    CrawlEngine(CrawlConfig(seeds=sites.urls, max_pages=40, delay=0, max_per_domain=4), db).run()
+    assert did_you_mean(db, "paralel computng") == "parallel computing"
+    assert did_you_mean(db, "parallel") is None
+
+
+def test_race_reports_speedup():
+    from crawlx.race import Race
+
+    race = Race(workers=6, pages=30, latency_ms=30).start()
+    race.wait(timeout=60)
+    s = race.snapshot()
+    assert s["done"]
+    assert s["racers"]["sequential"]["pages"] == s["racers"]["parallel"]["pages"] == 30
+    assert s["speedup"] > 2
+    assert s["racers"]["parallel"]["timeline"][-1]["pages"] == 30

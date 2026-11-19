@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Speed race{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Live experiment</div><h1>Sequential vs Parallel: the speed race</h1>
+  <p class="subtitle">Two crawlers start at the same moment on identical websites with real network latency. One has a single worker; the other has as many as you choose.</p></div>
+</div>
+
+<div class="grid side">
+  <div class="grid" style="align-content:start">
+    <div class="race-track">
+      <div class="racer">
+        <div class="top"><span class="name">{{ icon("turtle") }} Sequential</span><span class="meta">1 worker · <b id="n-seq">0 pages</b></span><span class="time" id="t-seq">0.00 s</span></div>
+        <div class="road seq"><div class="prog" id="p-seq"></div><div class="car" id="c-seq">{{ icon("turtle") }}</div></div>
+      </div>
+      <div class="racer">
+        <div class="top"><span class="name">{{ icon("rocket") }} Parallel</span><span class="meta"><span id="m-par">8 workers · dynamic</span> · <b id="n-par">0 pages</b></span><span class="time" id="t-par">0.00 s</span></div>
+        <div class="road par"><div class="prog" id="p-par"></div><div class="car" id="c-par">{{ icon("rocket") }}</div></div>
+      </div>
+      <div class="winner" id="winner"></div>
+    </div>
+    <div class="card"><h3>Pages crawled over time</h3><div class="chart-box"><canvas id="c-race"></canvas></div></div>
+  </div>
+
+  <div class="grid" style="align-content:start">
+    <div class="card speedo">
+      <div class="big grad-text" id="speedup">–</div>
+      <div class="lbl" id="speedup-lbl">speedup</div>
+      <div class="help" style="margin-top:10px" id="eff"></div>
+    </div>
+    <div class="card">
+      <h3>Race settings</h3>
+      <div class="slider-row"><label for="r-workers" style="margin:0">Workers</label><input type="range" id="r-workers" min="2" max="32" value="8"><output id="o-workers">8</output></div>
+      <div class="slider-row"><label for="r-pages" style="margin:0">Pages</label><input type="range" id="r-pages" min="20" max="{{ 80 if serverless else 200 }}" step="10" value="60"><output id="o-pages">60</output></div>
+      <div class="field"><label>Load balancing</label>
+        <div class="seg" id="r-strategy"><button type="button" class="on" data-v="dynamic">dynamic</button><button type="button" data-v="static">static</button></div></div>
+      {% if not serverless %}<div class="field"><label>Parallel mode</label>
+        <div class="seg" id="r-mode"><button type="button" class="on" data-v="threads">threads</button><button type="button" data-v="processes">processes</button></div></div>{% endif %}
+      <button class="btn big" style="width:100%" id="go">{{ icon("zap") }} Start race</button>
+      <p class="help" style="margin-top:10px">Each demo page takes about 80 ms to "download". Try 2, 8 and 32 workers, then switch to <b>static</b> balancing and watch the speedup drop.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let chart, total = 60, replayTimer = null, pollTimer = null;
+function seg(id) { const el = $(id); if (!el) return null; el.querySelectorAll("button").forEach(b => b.onclick = () => { el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); }); return () => el.querySelector(".on").dataset.v; }
+const strategy = seg("r-strategy"), mode = seg("r-mode");
+for (const k of ["workers", "pages"]) { const i = $("r-" + k); i.oninput = () => $("o-" + k).textContent = i.value; }
+
+function setRacer(key, r) {
+  const frac = Math.min(1, r.pages / total);
+  $("p-" + key).style.width = (frac * 100) + "%";
+  $("c-" + key).style.left = `calc(${frac * 100}% - ${frac * 40 - 20}px)`;
+  $("n-" + key).textContent = `${r.pages} / ${total} pages`;
+  $("t-" + key).textContent = (r.finished_at ?? r.elapsed).toFixed(2) + " s";
+}
+function render(s, upto) {
+  setRacer("seq", s.racers.sequential); setRacer("par", s.racers.parallel);
+  if (s.speedup) {
+    $("speedup").textContent = s.speedup.toFixed(1) + "×";
+    $("speedup-lbl").textContent = s.done ? "measured speedup" : "live speedup (throughput ratio)";
+    const p = s.params.workers;
+    $("eff").textContent = `efficiency ${(s.speedup / p * 100).toFixed(0)} % with ${p} workers`;
+  }
+  const line = r => r.timeline.filter(p => upto === undefined || p.t <= upto).map(p => ({ x: p.t, y: p.pages }));
+  chart.data.datasets[0].data = line(s.racers.sequential);
+  chart.data.datasets[1].data = line(s.racers.parallel);
+  chart.update();
+  if (s.done && upto === undefined) {
+    const sq = s.racers.sequential.finished_at, pr = s.racers.parallel.finished_at;
+    $("winner").innerHTML = `🏁 Parallel finished in <b>${pr.toFixed(2)} s</b>, sequential needed <b>${sq.toFixed(2)} s</b>: <b>${(sq / pr).toFixed(1)}× faster</b>.`;
+    $("winner").classList.add("show");
+    $("go").disabled = false; $("go").innerHTML = `{{ icon("zap") }} Race again`;
+  }
+}
+// Serverless hosts return the finished race at once: replay it at real speed.
+function replay(s) {
+  const end = Math.max(s.racers.sequential.finished_at, s.racers.parallel.finished_at), t0 = performance.now();
+  const at = (r, t) => { let pages = 0; for (const p of r.timeline) if (p.t <= t) pages = p.pages; if (r.finished_at && t >= r.finished_at) pages = r.pages;
+    return { ...r, pages, elapsed: Math.min(t, r.finished_at || t), finished_at: r.finished_at && t >= r.finished_at ? r.finished_at : null }; };
+  const step = () => {
+    const t = (performance.now() - t0) / 1000;
+    if (t >= end) { render(s); return; }
+    const live = { ...s, done: false, racers: { sequential: at(s.racers.sequential, t), parallel: at(s.racers.parallel, t) } };
+    const a = live.racers.sequential, b = live.racers.parallel;
+    live.speedup = a.pages && b.pages ? (b.pages / Math.max(b.elapsed, .01)) / (a.pages / Math.max(a.elapsed, .01)) : null;
+    render(live, t); replayTimer = requestAnimationFrame(step);
+  };
+  step();
+}
+async function poll(id) {
+  const s = await (await fetch("/api/race/" + id)).json();
+  render(s);
+  if (!s.done) pollTimer = setTimeout(() => poll(id), 250);
+}
+$("go").onclick = async () => {
+  cancelAnimationFrame(replayTimer); clearTimeout(pollTimer);
+  total = +$("r-pages").value;
+  $("winner").classList.remove("show"); $("speedup").textContent = "…"; $("eff").textContent = "";
+  $("go").disabled = true; $("go").textContent = {{ ("Racing… (results replay when done)" if serverless else "Racing…") | tojson }};
+  $("m-par").textContent = `${$("r-workers").value} workers · ${strategy()}${mode ? " · " + mode() : ""}`;
+  for (const k of ["seq", "par"]) setRacer(k, { pages: 0, elapsed: 0 });
+  const body = { workers: +$("r-workers").value, pages: total, strategy: strategy(), mode: mode ? mode() : "threads" };
+  const s = await (await fetch("/api/race", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+  if (s.done) replay(s); else poll(s.id);
+};
+document.addEventListener("DOMContentLoaded", () => {
+  chart = CX.chart("c-race", { type: "line", data: { datasets: [
+    { label: "sequential", data: [], borderColor: "#f59e0b", backgroundColor: "#f59e0b22", fill: true, pointRadius: 0 },
+    { label: "parallel", data: [], borderColor: "#6366f1", backgroundColor: "#6366f122", fill: true, pointRadius: 0 }] },
+    options: { parsing: false, scales: { x: { type: "linear", min: 0, title: { display: true, text: "seconds" } }, y: { beginAtZero: true, title: { display: true, text: "pages" } } } } });
+});
+</script>
+{% endblock %}

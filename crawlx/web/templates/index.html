@@ -1,28 +1,54 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
-<h1>Dashboard</h1>
-<p class="subtitle">Crawl websites with many workers at once, then search what was collected.</p>
+{% if error %}<div class="alert error">{{ error }}</div>{% endif %}
 
-<div class="tiles">
-  <div class="tile"><div class="label">Pages indexed</div><div class="value">{{ "{:,}".format(stats.ok) }}</div><div class="hint">{{ stats.errors }} failed fetches</div></div>
-  <div class="tile"><div class="label">Websites</div><div class="value">{{ stats.hosts }}</div><div class="hint">distinct hosts</div></div>
-  <div class="tile"><div class="label">Links</div><div class="value">{{ "{:,}".format(stats.links) }}</div><div class="hint">in the link graph</div></div>
-  <div class="tile"><div class="label">Words</div><div class="value">{{ "{:,}".format(stats.words) }}</div><div class="hint">{{ (stats.bytes / 1048576) | fmt(1) }} MB downloaded</div></div>
-  <div class="tile"><div class="label">Crawl jobs</div><div class="value">{{ stats.jobs }}</div><div class="hint">{{ running }} running now</div></div>
+<section class="hero">
+  <canvas class="hero-net" id="hero-net"></canvas>
+  <div class="hero-inner">
+    <div>
+      <div class="eyebrow" style="color:#a5f3fc">Parallel &amp; Distributed Computing</div>
+      <h1>Crawl the web with many workers at once, then search it.</h1>
+      <p>CrawlX shares work between parallel workers, balances the load as it goes, and shows you exactly how much faster parallel crawling is.</p>
+      <div class="cta">
+        <a class="btn big" href="/race">{{ icon("zap") }} Start a speed race</a>
+        <a class="btn big ghost" href="#crawl">{{ icon("spider") }} New crawl</a>
+      </div>
+    </div>
+    <div class="hero-stats">
+      <div class="hero-stat"><div class="v" data-count="{{ stats.ok }}">0</div><div class="l">pages indexed</div></div>
+      <div class="hero-stat"><div class="v" data-count="{{ stats.links }}">0</div><div class="l">links mapped</div></div>
+      <div class="hero-stat"><div class="v" data-count="{{ stats.hosts }}">0</div><div class="l">websites</div></div>
+      <div class="hero-stat"><div class="v" {% if best %}data-count="{{ best.speedup }}" data-dec="1" data-suffix="×"{% endif %}>{{ "–" if not best }}</div><div class="l">best measured speedup</div></div>
+    </div>
+  </div>
+</section>
+
+<div class="features">
+  <a class="feature" href="/race"><div class="ico">{{ icon("zap") }}</div><b>Speed race</b><span>One worker against many, side by side, live.</span></a>
+  <a class="feature" href="/graph"><div class="ico">{{ icon("graph") }}</div><b>Link graph</b><span>An interactive map of the crawled web.</span></a>
+  <a class="feature" href="/insights"><div class="ico">{{ icon("pie") }}</div><b>Insights</b><span>Site analytics, status codes, top pages and keywords.</span></a>
+  <a class="feature" href="/benchmark"><div class="ico">{{ icon("chart") }}</div><b>Performance lab</b><span>Speedup, efficiency, Amdahl's law simulator.</span></a>
 </div>
 
 <div class="grid side">
-  <div class="card">
-    <h2>Start a crawl</h2>
-    {% if serverless %}<div class="notice">Hosted (serverless) demo: a crawl runs inside one request, so it is capped at
-      {{ limits.max_pages }} pages, {{ limits.workers }} workers and {{ limits.time_limit|int }} s, and process mode falls back to threads.
-      Data is temporary. Run CrawlX locally for full-size crawls and benchmarks.</div>{% endif %}
+  <div class="card" id="crawl">
+    <div class="card-head"><h2>Start a crawl</h2><span class="right help">{{ running }} running</span></div>
+    {% if serverless %}<div class="notice">Hosted demo: a crawl runs inside one request, so it's capped at {{ limits.max_pages }} pages,
+      {{ limits.workers }} workers and {{ limits.time_limit|int }} s, and process mode falls back to threads. Run CrawlX locally for full-size crawls.</div>{% endif %}
+    <div class="presets" id="presets">
+      <button type="button" class="chip on" data-preset="demo">Demo websites</button>
+      <button type="button" class="chip" data-preset="quotes">quotes.toscrape.com</button>
+      <button type="button" class="chip" data-preset="books">books.toscrape.com</button>
+      <button type="button" class="chip" data-preset="wiki">Wikipedia (small)</button>
+      <button type="button" class="chip" data-preset="custom">Custom</button>
+    </div>
     <form method="post" action="/crawl" id="crawl-form">
       <div class="field">
         <label for="seeds">Seed URLs <span class="help">(one per line)</span></label>
-        <textarea id="seeds" name="seeds" placeholder="https://quotes.toscrape.com/&#10;https://books.toscrape.com/"></textarea>
-        <label class="check"><input type="checkbox" name="use_demo" value="1" id="use_demo"> Add the built-in demo websites (local, always available)</label>
+        <textarea id="seeds" name="seeds" placeholder="https://example.com/"></textarea>
+        <label class="check"><input type="checkbox" name="use_demo" value="1" id="use_demo" checked> Add the built-in demo websites (local, always available)</label>
       </div>
       <div class="row">
         <div class="field"><label for="mode">Execution mode</label>
@@ -31,7 +57,7 @@
             <option value="processes">processes (multi-core)</option>
             <option value="sequential">sequential (baseline)</option>
           </select></div>
-        <div class="field"><label for="workers">Workers</label><input id="workers" type="number" name="workers" min="1" max="64" value="{{ defaults.workers }}"></div>
+        <div class="field"><label for="workers">Workers <output id="workers-out" class="help"></output></label><input id="workers" type="range" name="workers" min="1" max="32" value="8"></div>
         <div class="field"><label for="strategy">Load balancing</label>
           <select id="strategy" name="strategy">
             <option value="dynamic" selected>dynamic (work stealing)</option>
@@ -39,61 +65,89 @@
           </select></div>
       </div>
       <div class="row">
-        <div class="field"><label for="max_pages">Max pages</label><input id="max_pages" type="number" name="max_pages" min="1" value="{{ defaults.max_pages }}"></div>
-        <div class="field"><label for="max_depth">Max depth</label><input id="max_depth" type="number" name="max_depth" min="0" value="{{ defaults.max_depth }}"></div>
-        <div class="field"><label for="delay">Delay / host (s)</label><input id="delay" type="number" step="0.05" name="delay" min="0" value="{{ defaults.delay }}"></div>
-        <div class="field"><label for="max_per_domain">Parallel / host</label><input id="max_per_domain" type="number" name="max_per_domain" min="1" value="{{ defaults.max_per_domain }}"></div>
+        <div class="field"><label for="max_pages">Max pages</label><input id="max_pages" type="number" name="max_pages" min="1" value="150"></div>
+        <div class="field"><label for="max_depth">Max depth</label><input id="max_depth" type="number" name="max_depth" min="0" value="4"></div>
+        <div class="field"><label for="delay">Delay / host (s)</label><input id="delay" type="number" step="0.05" name="delay" min="0" value="0"></div>
+        <div class="field"><label for="max_per_domain">Parallel / host</label><input id="max_per_domain" type="number" name="max_per_domain" min="1" value="4"></div>
       </div>
       <label class="check"><input type="checkbox" name="same_domain" value="1" checked> Stay on the seed websites</label>
       <label class="check"><input type="checkbox" name="respect_robots" value="1" checked> Respect robots.txt</label>
-      <div style="margin-top:14px"><button class="btn" type="submit">Start crawl</button></div>
+      <div style="margin-top:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn" type="submit" id="crawl-btn">{{ icon("play") }} Start crawl</button>
+        <span class="help" id="preset-help">Fast, offline-safe crawl of the built-in demo sites.</span>
+      </div>
     </form>
   </div>
 
-  <div class="grid">
+  <div class="grid" style="align-content:start">
     <div class="card">
-      <h2>Top websites</h2>
-      {% if hosts %}
-        {% for h in hosts %}<div class="facet"><a href="/search?q=&site={{ h.host }}" class="mono">{{ h.host }}</a><span>{{ h.pages }}</span></div>{% endfor %}
-      {% else %}<div class="empty">Nothing crawled yet.</div>{% endif %}
+      <h2>Trending keywords</h2>
+      {% if keywords %}
+      {% set mx = keywords[0].n %}
+      <div class="cloud">{% for k in keywords|sort(attribute="word") %}
+        <a href="/search?q={{ k.word | urlencode }}" style="font-size:{{ 12 + (k.n / mx * 14)|round(1) }}px;color:{{ ['var(--accent)','var(--accent-2)','var(--text)'][loop.index % 3] }}">{{ k.word }}</a>
+      {% endfor %}</div>
+      {% else %}<div class="empty">Crawl something to see keywords.</div>{% endif %}
     </div>
     <div class="card">
-      <h2>Quick search</h2>
-      <form action="/search" class="search-box"><input type="search" name="q" placeholder="e.g. consensus raft"><button class="btn">Go</button></form>
+      <div class="card-head"><h2>Top websites</h2><a class="right help" href="/insights">all insights →</a></div>
+      {% if hosts %}
+        {% for h in hosts %}<div class="facet"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i style="width:9px;height:9px;border-radius:50%;flex:none" data-host="{{ h.host }}"></i><a href="/search?q=&site={{ h.host }}" class="mono" style="overflow:hidden;text-overflow:ellipsis">{{ h.host }}</a></span><b>{{ h.pages }}</b></div>{% endfor %}
+      {% else %}<div class="empty">Nothing crawled yet.</div>{% endif %}
     </div>
   </div>
 </div>
 
 <div class="card section">
-  <h2>Recent crawl jobs</h2>
+  <div class="card-head"><h2>Recent crawl jobs</h2>
+    <span class="right" style="display:flex;gap:8px"><a class="btn small secondary" href="/api/export?format=csv">{{ icon("download") }} CSV</a><a class="btn small secondary" href="/api/export?format=json">{{ icon("download") }} JSON</a></span></div>
   {% if jobs_list %}
   <div class="table-wrap"><table>
     <thead><tr><th>#</th><th>Status</th><th>Mode</th><th class="num">Workers</th><th>Balancing</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Time (s)</th><th class="num">Pages/s</th><th>Seeds</th></tr></thead>
     <tbody>
     {% for j in jobs_list %}
-      <tr>
+      <tr onclick="location.href='/jobs/{{ j.id }}'" style="cursor:pointer">
         <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
         <td><span class="pill {{ j.status }}">{{ j.status }}</span></td>
         <td>{{ j.mode }}</td><td class="num">{{ j.workers }}</td><td>{{ j.strategy }}</td>
         <td class="num">{{ j.pages }}</td><td class="num">{{ j.errors }}</td>
         <td class="num">{{ j.elapsed | fmt(2) }}</td>
-        <td class="num">{{ (j.summary.throughput if j.summary else 0) | fmt(1) }}</td>
-        <td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">{{ j.seeds[0] }}{% if j.seeds|length > 1 %} +{{ j.seeds|length - 1 }}{% endif %}</td>
+        <td class="num"><b>{{ (j.summary.throughput if j.summary else 0) | fmt(1) }}</b></td>
+        <td class="mono" style="max-width:240px;overflow:hidden;text-overflow:ellipsis">{{ j.seeds[0] }}{% if j.seeds|length > 1 %} +{{ j.seeds|length - 1 }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table></div>
-  {% else %}<div class="empty">No crawls yet. Tick “demo websites” above for a first run that works offline.</div>{% endif %}
+  {% else %}<div class="empty">No crawls yet. Press <b>Start crawl</b> with the demo websites for a first run that works offline.</div>{% endif %}
 </div>
+
 <script>
-document.getElementById("crawl-form").addEventListener("submit", e => {
-  const seeds = document.getElementById("seeds").value.trim();
-  if (!seeds && !document.getElementById("use_demo").checked) {
-    e.preventDefault(); alert("Enter at least one seed URL or tick the demo websites.");
-  }
+const PRESETS = {
+  demo:   { seeds: "", demo: true, mode: "threads", workers: 8, max_pages: 150, max_depth: 4, delay: 0, per: 4, help: "Fast, offline-safe crawl of the built-in demo sites." },
+  quotes: { seeds: "https://quotes.toscrape.com/", demo: false, workers: 4, max_pages: 60, max_depth: 3, delay: 0.25, per: 2, help: "A small real website made for scraping practice." },
+  books:  { seeds: "https://books.toscrape.com/", demo: false, workers: 6, max_pages: 100, max_depth: 3, delay: 0.25, per: 2, help: "A fake bookshop with ~1000 pages." },
+  wiki:   { seeds: "https://en.wikipedia.org/wiki/Parallel_computing", demo: false, workers: 4, max_pages: 40, max_depth: 1, delay: 0.5, per: 2, help: "A polite, shallow crawl of Wikipedia." },
+  custom: { seeds: "", demo: false, help: "Enter your own seed URLs. Please keep the delay polite for real websites." },
+};
+const $ = id => document.getElementById(id);
+const wOut = () => { $("workers-out").textContent = $("workers").value; };
+document.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("[data-preset]").forEach(x => x.classList.toggle("on", x === b));
+  const p = PRESETS[b.dataset.preset];
+  $("seeds").value = p.seeds; $("use_demo").checked = p.demo;
+  for (const [k, id] of [["workers", "workers"], ["max_pages", "max_pages"], ["max_depth", "max_depth"], ["delay", "delay"], ["per", "max_per_domain"]])
+    if (p[k] !== undefined) $(id).value = p[k];
+  if (p.mode) $("mode").value = p.mode;
+  $("preset-help").textContent = p.help; wOut();
+  if (b.dataset.preset === "custom") $("seeds").focus();
+}));
+$("workers").addEventListener("input", wOut); wOut();
+$("crawl-form").addEventListener("submit", e => {
+  if (!$("seeds").value.trim() && !$("use_demo").checked) { e.preventDefault(); alert("Enter at least one seed URL or tick the demo websites."); return; }
+  $("crawl-btn").disabled = true; $("crawl-btn").textContent = {{ ("Crawling… (this takes a few seconds)" if serverless else "Starting…") | tojson }};
 });
-document.getElementById("mode").addEventListener("change", e => {
-  if (e.target.value === "sequential") document.getElementById("workers").value = 1;
-});
+$("mode").addEventListener("change", e => { if (e.target.value === "sequential") { $("workers").value = 1; wOut(); } });
+document.querySelectorAll("[data-host]").forEach(el => el.style.background = CX.hostColor(el.dataset.host));
+CX.heroNet($("hero-net"));
 </script>
 {% endblock %}

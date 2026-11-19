@@ -6,6 +6,16 @@ It was built as a **Parallel & Distributed Computing (PDC)** project. Every impo
 
 ![Dashboard](docs/images/dashboard.png)
 
+## Highlights
+
+| ⚡ Speed race | 🕸️ Link graph |
+|---|---|
+| ![Race](docs/images/race.png) | ![Graph](docs/images/graph.png) |
+| A sequential crawler and a parallel crawler start together on identical websites, and the speedup updates as they run. | A force-directed map of the crawled pages. Size shows PageRank, colour shows the website; you can drag, zoom and click through to pages. |
+| **📊 Insights** | **📈 Performance lab** |
+| ![Insights](docs/images/insights.png) | ![Performance](docs/images/performance.png) |
+| Per-site statistics, response codes, link depth, a fetch-time histogram, top pages and a topic cloud. | Speedup, efficiency, Karp–Flatt and imbalance charts, plus an interactive **Amdahl / Gustafson simulator**. |
+
 ## Features
 
 | | |
@@ -16,7 +26,13 @@ It was built as a **Parallel & Distributed Computing (PDC)** project. Every impo
 | **Extraction** | title, meta description, h1–h3, visible text (scripts/styles removed), links + anchor text, redirects |
 | **Storage** | SQLite (WAL) with an FTS5 full-text index; a single batched writer thread |
 | **Search engine** | BM25 (title ×10, headings ×5, description ×4, url ×3, body ×1) × PageRank boost, prefix matching, `"phrases"`, `site:host`, highlighted snippets, per-site filters, pagination |
-| **Live dashboard** | pages/s, frontier size, per-worker work and steals, partition sizes, live feed |
+| **Live dashboard** | **worker lanes** showing what each worker is fetching, pages/s, frontier size, per-worker work and steals, partition sizes, live feed |
+| **Speed race** | 1 worker vs N workers on identical sites, with live progress bars and the speedup |
+| **Link graph** | interactive force-directed map of the crawled web (PageRank-sized nodes) |
+| **Insights** | site analytics, status codes, depth, fetch-time histogram, top pages, topic cloud |
+| **Smart search** | autocomplete, “did you mean” spelling correction, a “why this result?” score breakdown, related pages |
+| **Export** | download any crawl as CSV or JSON |
+| **Design** | dark/light themes, animated hero, crawl presets, works on phones |
 | **Performance lab** | speedup, efficiency, Karp–Flatt serial fraction, Amdahl fit, utilisation, load imbalance, with charts |
 | **Demo websites** | 10 topic websites built in, with set latency, for offline and repeatable experiments |
 | **Interfaces** | web app, REST API, command line |
@@ -49,7 +65,7 @@ Use `--db file.db` to pick a database, and `python -m crawlx <command> -h` to se
 ### Tests
 
 ```bash
-python -m pytest -q        # 35 tests: units, frontier concurrency, end-to-end crawls in all modes, web app, benchmark
+python -m pytest -q        # 38 tests: units, frontier concurrency, end-to-end crawls in all modes, web app, benchmark
 ```
 
 ## Architecture
@@ -78,6 +94,8 @@ seed URLs ──► URL FRONTIER (one lock + condition variable)
 | `crawlx/parser.py` | HTML → title, description, headings, text, links |
 | `crawlx/storage.py` | SQLite schema, FTS5 triggers, batched single-writer thread |
 | `crawlx/search.py` | query parsing, BM25 + PageRank ranking, snippets, PageRank computation |
+| `crawlx/insights.py` | analytics, link graph, autocomplete, spelling suggestions, related pages, export |
+| `crawlx/race.py` | sequential-vs-parallel race |
 | `crawlx/metrics.py`, `benchmark.py` | speedup, efficiency, Karp–Flatt, Amdahl, imbalance; benchmark runner and charts |
 | `crawlx/demosite.py` | local demo websites with set latency |
 | `crawlx/web/` | FastAPI app, templates, charts |
@@ -108,7 +126,8 @@ Vercel runs **serverless functions**, which has three effects:
 
 * the database starts as a copy of the pre-crawled demo index `deploy/crawlx-demo.db`, kept in `/tmp`, so new data is temporary;
 * a crawl runs inside a single request: at most 120 pages, 16 workers and 40 s, and process mode falls back to threads;
-* benchmarks are turned off there; the page shows the results that come with the demo index.
+* benchmarks are turned off there; the page shows the results that come with the demo index;
+* a race finishes on the server first, and the page then replays it at real speed.
 
 To run CrawlX without these limits, use a host that keeps a process running (Render, Railway, a VPS or your own PC) and start it with `python -m crawlx serve --host 0.0.0.0 --port $PORT`. To rebuild the demo index, run `python deploy/build_demo_db.py`.
 

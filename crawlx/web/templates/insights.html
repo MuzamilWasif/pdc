@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Insights{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><div class="eyebrow">Analytics</div><h1>Crawl insights</h1>
+  <p class="subtitle">What the crawler found: websites, response codes, link depth, fetch speed, the most important pages and the most common topics.</p></div>
+  <div class="actions">
+    <form method="get" style="display:flex;gap:8px">
+      <select name="job" onchange="this.form.submit()" style="width:auto">
+        <option value="">All crawl jobs</option>
+        {% for j in jobs_list %}<option value="{{ j.id }}" {{ "selected" if job == j.id }}>Job #{{ j.id }} · {{ j.mode }} ×{{ j.workers }} · {{ j.pages }} pages</option>{% endfor %}
+      </select>
+    </form>
+    <a class="btn small secondary" href="{{ '/api/jobs/%d/export?format=csv' % job if job else '/api/export?format=csv' }}">{{ icon("download") }} Export CSV</a>
+  </div>
+</div>
+
+{% set total = data.hosts | sum(attribute="pages") %}
+{% set ok = data.hosts | sum(attribute="ok") %}
+<div class="tiles">
+  <div class="tile"><div class="label">Pages</div><div class="value" data-count="{{ total }}">0</div><div class="hint">{{ ok }} fetched OK</div></div>
+  <div class="tile"><div class="label">Success rate</div><div class="value" data-count="{{ (ok / total * 100) if total else 0 }}" data-dec="1" data-suffix="%">0</div><div class="hint">non-error responses</div></div>
+  <div class="tile"><div class="label">Websites</div><div class="value" data-count="{{ data.hosts|length }}">0</div><div class="hint">distinct hosts</div></div>
+  <div class="tile"><div class="label">Words</div><div class="value" data-count="{{ data.hosts | sum(attribute='words') }}">0</div><div class="hint">of extracted text</div></div>
+  <div class="tile"><div class="label">Deepest page</div><div class="value">{{ data.depth[-1].depth if data.depth else 0 }}</div><div class="hint">links from a seed</div></div>
+</div>
+
+<div class="grid cols-3">
+  <div class="card"><h3>Pages per website</h3><div class="chart-box sm"><canvas id="c-hosts"></canvas></div></div>
+  <div class="card"><h3>Response status</h3><div class="chart-box sm"><canvas id="c-status"></canvas></div></div>
+  <div class="card"><h3>Pages by link depth</h3><div class="chart-box sm"><canvas id="c-depth"></canvas></div></div>
+</div>
+
+<div class="grid cols-2 section">
+  <div class="card"><h3>Fetch time distribution <span class="help">(ms)</span></h3><div class="chart-box sm"><canvas id="c-speed"></canvas></div></div>
+  <div class="card"><h3>Topic cloud</h3>
+    {% if data.keywords %}{% set mx = data.keywords[0].n %}
+    <div class="cloud" style="padding:10px 0">{% for k in data.keywords|sort(attribute="word") %}
+      <a href="/search?q={{ k.word | urlencode }}" title="{{ k.n }} pages" style="font-size:{{ 12 + (k.n / mx * 18)|round(1) }}px;color:{{ ['var(--accent)','var(--accent-2)','var(--text)','var(--muted)'][loop.index % 4] }}">{{ k.word }}</a>
+    {% endfor %}</div>{% else %}<div class="empty">No data yet.</div>{% endif %}
+  </div>
+</div>
+
+<div class="grid cols-2 section">
+  <div class="card"><h3>Most important pages <span class="help">(PageRank)</span></h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>#</th><th>Page</th><th class="num">In-links</th><th class="num">PageRank</th></tr></thead>
+      <tbody>{% set maxpr = (data.top_pages[0].pagerank if data.top_pages else 1) or 1 %}
+      {% for p in data.top_pages %}<tr>
+        <td>{{ loop.index }}</td>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis"><a href="/pages/{{ p.id }}">{{ p.title or p.url }}</a><br><span class="help mono">{{ p.host }}</span></td>
+        <td class="num">{{ p.inlinks }}</td>
+        <td class="num bar-cell"><span class="bar" style="width:{{ (p.pagerank / maxpr * 100)|round }}%"></span><span>{{ p.pagerank | fmt(5) }}</span></td>
+      </tr>{% else %}<tr><td colspan="4" class="empty">No pages yet.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+  <div class="card"><h3>Websites</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Host</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Avg ms</th><th class="num">KB</th><th class="num">Depth</th></tr></thead>
+      <tbody>{% for h in data.hosts %}<tr>
+        <td><span style="display:inline-flex;align-items:center;gap:7px"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%"></i><a class="mono" href="/search?q=&site={{ h.host | urlencode }}">{{ h.host }}</a></span></td>
+        <td class="num">{{ h.pages }}</td><td class="num">{{ h.errors }}</td><td class="num">{{ h.avg_ms | fmt(0) }}</td>
+        <td class="num">{{ (h.bytes / 1024) | fmt(0) }}</td><td class="num">{{ h.max_depth }}</td></tr>
+      {% else %}<tr><td colspan="6" class="empty">No pages yet.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+</div>
+
+<script>
+const D = {{ data | tojson }};
+document.querySelectorAll("[data-host]").forEach(el => el.style.background = CX.hostColor(el.dataset.host));
+document.addEventListener("DOMContentLoaded", () => {
+  const hosts = D.hosts.slice(0, 12);
+  CX.chart("c-hosts", { type: "doughnut", data: { labels: hosts.map(h => h.host), datasets: [{ data: hosts.map(h => h.pages),
+    backgroundColor: hosts.map(h => CX.hostColor(h.host)), borderColor: CX.css("--panel-solid"), borderWidth: 2 }] },
+    options: { cutout: "62%", plugins: { legend: { position: "right", labels: { font: { size: 10 } } } } } });
+  const sc = l => l === "200" ? "#10b981" : l.startsWith("3") ? "#06b6d4" : l.startsWith("4") ? "#f59e0b" : l === "robots.txt" ? "#8b5cf6" : "#ef4444";
+  CX.chart("c-status", { type: "bar", data: { labels: D.status.map(s => s.label), datasets: [{ data: D.status.map(s => s.n), backgroundColor: D.status.map(s => sc(s.label)) }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, type: "logarithmic" } } } });
+  CX.chart("c-depth", { type: "bar", data: { labels: D.depth.map(d => "depth " + d.depth), datasets: [{ data: D.depth.map(d => d.n), backgroundColor: "#6366f1" }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } } });
+  CX.chart("c-speed", { type: "bar", data: { labels: D.fetch_ms.map(b => b.bucket + "–" + (b.bucket + 50)), datasets: [{ data: D.fetch_ms.map(b => b.n), backgroundColor: "#06b6d4" }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } } });
+});
+</script>
+{% endblock %}
