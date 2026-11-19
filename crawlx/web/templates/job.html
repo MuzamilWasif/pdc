@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.id }}{% endblock %}
+{% block content %}
+<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+  <h1>Crawl job #{{ job.id }}</h1>
+  <span class="pill" id="status">{{ job.status }}</span>
+  <button class="btn danger" id="stop-btn" style="margin-left:auto;display:none">Stop crawl</button>
+</div>
+<p class="subtitle">{{ job.mode }} · {{ job.workers }} worker(s) · {{ job.strategy }} load balancing ·
+  max {{ job.config.max_pages }} pages, depth {{ job.config.max_depth }} ·
+  <span class="mono">{{ job.seeds[:3] | join(", ") }}{% if job.seeds|length > 3 %} …{% endif %}</span></p>
+
+<div class="tiles">
+  <div class="tile"><div class="label">Pages crawled</div><div class="value" id="k-pages">0</div><div class="hint" id="k-errors">0 errors</div></div>
+  <div class="tile"><div class="label">Throughput</div><div class="value" id="k-rate">0</div><div class="hint">pages / second</div></div>
+  <div class="tile"><div class="label">Elapsed</div><div class="value" id="k-elapsed">0</div><div class="hint">seconds</div></div>
+  <div class="tile"><div class="label">Frontier</div><div class="value" id="k-queued">0</div><div class="hint" id="k-flight">0 in flight</div></div>
+  <div class="tile"><div class="label">Load imbalance</div><div class="value" id="k-imb">–</div><div class="hint">max / mean pages (1 = perfect)</div></div>
+  <div class="tile"><div class="label">Work steals</div><div class="value" id="k-steals">0</div><div class="hint">dynamic balancing</div></div>
+</div>
+
+<div class="grid cols-2">
+  <div class="card"><h3>Progress over time</h3><div class="chart-box"><canvas id="c-progress"></canvas></div></div>
+  <div class="card"><h3>Work per worker</h3><div class="chart-box"><canvas id="c-workers"></canvas></div></div>
+</div>
+
+<div class="grid cols-2 section">
+  <div class="card">
+    <h3>Workers</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Worker</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Busy (s)</th><th class="num">Avg fetch (ms)</th><th class="num">Steals</th><th class="num">KB</th></tr></thead>
+      <tbody id="worker-rows"></tbody>
+    </table></div>
+  </div>
+  <div class="card">
+    <h3>Frontier partitions <span class="help">(URLs waiting per partition)</span></h3>
+    <div class="chart-box" style="height:200px"><canvas id="c-parts"></canvas></div>
+    <dl class="kv section" id="frontier-kv"></dl>
+  </div>
+</div>
+
+<div class="grid cols-2 section">
+  <div class="card"><h3>Live feed</h3><ul class="feed" id="feed"><li class="empty">Waiting for pages…</li></ul></div>
+  <div class="card" id="summary-card"><h3>Summary</h3><dl class="kv" id="summary"><dt>Status</dt><dd>running…</dd></dl></div>
+</div>
+
+<script>
+const JOB_ID = {{ job.id }};
+let charts = {};
+function setup() {
+  charts.progress = CX.chart("c-progress", { type: "line", data: { datasets: [
+      { label: "pages crawled", data: [], borderColor: CX.palette[0], pointRadius: 0, yAxisID: "y" },
+      { label: "queued URLs", data: [], borderColor: CX.palette[1], pointRadius: 0, yAxisID: "y2", borderDash: [4, 3] } ] },
+    options: { parsing: false, scales: { x: { type: "linear", title: { display: true, text: "seconds" } },
+      y: { beginAtZero: true, title: { display: true, text: "pages" } },
+      y2: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "queued" } } } } });
+  charts.workers = CX.chart("c-workers", { type: "bar", data: { labels: [], datasets: [
+      { label: "pages", data: [], backgroundColor: CX.palette[0] },
+      { label: "stolen", data: [], backgroundColor: CX.palette[1] },
+      { label: "errors", data: [], backgroundColor: CX.palette[6] } ] },
+    options: { scales: { y: { beginAtZero: true } } } });
+  charts.parts = CX.chart("c-parts", { type: "bar", data: { labels: [], datasets: [
+      { label: "queued", data: [], backgroundColor: CX.palette[5] } ] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } } });
+}
+function kv(el, pairs) { el.innerHTML = pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join(""); }
+function render(s) {
+  const st = document.getElementById("status");
+  st.textContent = s.status; st.className = "pill " + s.status;
+  document.getElementById("stop-btn").style.display = s.status === "running" ? "" : "none";
+  document.getElementById("k-pages").textContent = CX.num(s.pages);
+  document.getElementById("k-errors").textContent = `${CX.num(s.errors)} errors`;
+  document.getElementById("k-rate").textContent = CX.num(s.throughput, 1);
+  document.getElementById("k-elapsed").textContent = CX.num(s.elapsed, 1);
+  const f = s.frontier || {};
+  document.getElementById("k-queued").textContent = CX.num(f.queued);
+  document.getElementById("k-flight").textContent = `${f.in_flight ?? 0} in flight`;
+  const w = s.workers || [];
+  const pages = w.map(x => x.pages), mean = pages.reduce((a, b) => a + b, 0) / (pages.length || 1);
+  document.getElementById("k-imb").textContent = mean ? (Math.max(...pages) / mean).toFixed(2) : "–";
+  document.getElementById("k-steals").textContent = CX.num(w.reduce((a, x) => a + x.steals, 0));
+
+  if (charts.progress) {
+    charts.progress.data.datasets[0].data = (s.timeline || []).map(p => ({ x: p.t, y: p.pages }));
+    charts.progress.data.datasets[1].data = (s.timeline || []).map(p => ({ x: p.t, y: p.queued }));
+    charts.progress.update();
+    charts.workers.data.labels = w.map(x => "W" + x.worker_id);
+    charts.workers.data.datasets[0].data = w.map(x => x.pages - x.steals);
+    charts.workers.data.datasets[1].data = w.map(x => x.steals);
+    charts.workers.data.datasets[2].data = w.map(x => x.errors);
+    charts.workers.options.scales = { x: { stacked: true }, y: { stacked: true, beginAtZero: true } };
+    charts.workers.update();
+    charts.parts.data.labels = (f.partition_sizes || []).map((_, i) => "P" + i);
+    charts.parts.data.datasets[0].data = f.partition_sizes || [];
+    charts.parts.update();
+  }
+  document.getElementById("worker-rows").innerHTML = w.map(x => `<tr><td>W${x.worker_id}</td>
+    <td class="num">${x.pages}</td><td class="num">${x.errors}</td><td class="num">${x.busy_s.toFixed(2)}</td>
+    <td class="num">${x.pages ? (x.fetch_ms / x.pages).toFixed(0) : "–"}</td><td class="num">${x.steals}</td>
+    <td class="num">${CX.num(x.bytes / 1024)}</td></tr>`).join("");
+  kv(document.getElementById("frontier-kv"), [
+    ["URLs discovered", CX.num(f.seen)], ["duplicates skipped", CX.num(f.duplicates)],
+    ["out of scope", CX.num(f.dropped_scope)], ["too deep", CX.num(f.dropped_depth)],
+    ["dropped (backpressure)", CX.num(f.dropped_full)], ["lock waits", CX.num(f.lock_waits)]]);
+  if (s.recent && s.recent.length) {
+    document.getElementById("feed").innerHTML = s.recent.slice().reverse().map(r =>
+      `<li><span class="w">W${r.worker}</span><span class="pill ${r.error ? "failed" : "finished"}">${r.error ? "ERR" : r.status}</span>
+       <span class="t" title="${CX.esc(r.url)}">${CX.esc(r.title || r.url)}${r.error ? " — " + CX.esc(r.error) : ""}</span></li>`).join("");
+  }
+  const sum = s.summary;
+  if (sum && s.status !== "running") {
+    kv(document.getElementById("summary"), [
+      ["Status", s.status], ["Pages", `${sum.pages} (${sum.ok} ok, ${sum.errors} errors)`],
+      ["Total time", `${sum.elapsed.toFixed(2)} s`], ["Throughput", `${sum.throughput.toFixed(2)} pages/s`],
+      ["Worker utilisation", `${(sum.utilization * 100).toFixed(1)} %`],
+      ["Imbalance (pages / busy)", `${sum.imbalance_pages.toFixed(2)} / ${sum.imbalance_busy.toFixed(2)}`],
+      ["Process start-up", `${sum.startup_s.toFixed(3)} s`], ["Avg fetch time", `${sum.avg_fetch_ms} ms`],
+      ["DB writes", `${sum.storage.written ?? 0} rows in ${sum.storage.batches ?? 0} batches (${sum.storage.write_s ?? 0} s)`],
+      ["Search", `<a href="/search">search the results →</a>`]]);
+    if (sum.error) document.getElementById("summary").insertAdjacentHTML("beforeend", `<dt>Error</dt><dd class="mono">${CX.esc(sum.error)}</dd>`);
+  }
+  return s.status;
+}
+async function poll() {
+  try {
+    const r = await fetch(`/api/jobs/${JOB_ID}`);
+    const s = await r.json();
+    if (render(s) === "running" || s.status === "created") setTimeout(poll, 700);
+  } catch (e) { setTimeout(poll, 2000); }
+}
+document.getElementById("stop-btn").addEventListener("click", async () => {
+  await fetch(`/api/jobs/${JOB_ID}/stop`, { method: "POST" });
+});
+document.addEventListener("DOMContentLoaded", () => { setup(); poll(); });
+</script>
+{% endblock %}

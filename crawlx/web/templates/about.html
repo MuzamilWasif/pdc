@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}About{% endblock %}
+{% block content %}
+<h1>How CrawlX works</h1>
+<p class="subtitle">A parallel web crawler and search engine built to demonstrate Parallel &amp; Distributed Computing concepts.</p>
+
+<div class="card">
+  <h2>Architecture</h2>
+<div class="diagram">  seed URLs
+      │
+      ▼
+ ┌──────────────────────────── URL FRONTIER (shared, one lock + condition variable) ───────────────────────────┐
+ │  partition 0      partition 1      …      partition P-1      ← crc32(host) % P  (task distribution)         │
+ │  host queues      host queues             host queues        ← politeness: delay + max parallel per host  │
+ │  dedup set (SHA-1 fingerprints) · depth / scope filters · bounded size (backpressure) · termination check │
+ └───────┬───────────────────┬─────────────────────────────┬──────────────────────────────────────────────────┘
+   pop() │ (own partition,   │ steal from the fullest       │
+         ▼   or steal)       ▼ partition when idle          ▼
+   ┌──────────┐        ┌──────────┐                  ┌──────────┐
+   │ worker 0 │        │ worker 1 │       …          │ worker N │   threads  (I/O overlap)  or
+   │ fetch →  │        │ fetch →  │                  │ fetch →  │   processes (multi-core, message passing)
+   │ parse    │        │ parse    │                  │ parse    │
+   └────┬─────┘        └────┬─────┘                  └────┬─────┘
+        │ new links → frontier.add_links()  then  frontier.task_done()
+        ▼                    ▼                             ▼
+   ┌──────────── bounded queue ────────────┐
+   │   single STORAGE WRITER thread        │ → SQLite (WAL) : pages · links · FTS5 index
+   └───────────────────────────────────────┘
+                                             after the crawl → PageRank (power iteration)
+   SEARCH: FTS5 BM25 (title ×10, headings ×5, description ×4, url ×3, body ×1) × (1 + 0.35·ln(1 + PR·N))</div>
+</div>
+
+<div class="card section">
+  <h2>PDC concepts in the code</h2>
+  <div class="table-wrap"><table class="concepts">
+    <thead><tr><th>Concept</th><th>Where</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Parallel processing</strong></td><td><code>engine.py</code></td><td>N workers crawl at the same time, as threads (network waits overlap, the GIL is released during I/O) or as separate processes (HTML parsing runs on several CPU cores).</td></tr>
+      <tr><td><strong>Task distribution</strong></td><td><code>frontier.py</code>, <code>urls.partition_of</code></td><td>Each URL goes to partition <code>crc32(host) % P</code>, so one worker owns a host. Same idea as Frontera's hash partitioner.</td></tr>
+      <tr><td><strong>Synchronization</strong></td><td><code>Frontier</code> lock + condition variable, <code>RobotsCache</code> per-host locks, <code>StorageWriter</code></td><td>Mutual exclusion around the shared frontier, workers sleep on a condition instead of busy-waiting, double-checked locking fetches robots.txt once, a single writer serialises database writes.</td></tr>
+      <tr><td><strong>Load balancing</strong></td><td><code>Frontier._try_pop</code></td><td><em>Static</em>: a worker only serves its own partition (big sites overload one worker). <em>Dynamic</em>: an idle worker steals work from the fullest partition.</td></tr>
+      <tr><td><strong>Message passing</strong></td><td><code>engine._run_processes</code></td><td>In process mode a coordinator owns the frontier and sends tasks / receives results through queues. No memory is shared.</td></tr>
+      <tr><td><strong>Producer / consumer + backpressure</strong></td><td><code>StorageWriter</code>, <code>frontier_max</code></td><td>Bounded queues block fast producers instead of growing without limit.</td></tr>
+      <tr><td><strong>Termination detection</strong></td><td><code>Frontier._finished_locked</code></td><td>The crawl is done only when every partition is empty <em>and</em> no task is in flight, because an in-flight page can still add new links.</td></tr>
+      <tr><td><strong>Fault tolerance</strong></td><td><code>crawl_task</code>, dead-worker check</td><td>Network/parse errors become error records; if a worker process dies its tasks are failed and the crawl continues with the others.</td></tr>
+      <tr><td><strong>Speedup &amp; performance analysis</strong></td><td><code>metrics.py</code>, <code>benchmark.py</code></td><td>Speedup, efficiency, Karp–Flatt serial fraction, Amdahl prediction, utilisation and imbalance, shown on the Performance page.</td></tr>
+    </tbody>
+  </table></div>
+</div>
+
+<div class="card section">
+  <h2>Credits</h2>
+  <p>The partitioned-frontier design (hash partitioning by host, per-host politeness, batching, backpressure) is inspired by
+    <a href="https://github.com/scrapinghub/frontera" target="_blank" rel="noopener">Frontera</a> (BSD-3, Scrapinghub). CrawlX is an independent implementation.</p>
+</div>
+{% endblock %}

@@ -1,0 +1,6 @@
+tests/
+docs/
+*.db
+!deploy/crawlx-demo.db
+__pycache__/
+.pytest_cache/

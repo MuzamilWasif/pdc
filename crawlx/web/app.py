@@ -1,0 +1,264 @@
+"""FastAPI web application: crawl dashboard, live monitoring, search and benchmarks."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+from typing import Dict, Optional
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from ..config import MODES, STRATEGIES, CrawlConfig
+from ..engine import CrawlEngine
+from ..search import search
+from ..storage import Database
+
+HERE = os.path.dirname(__file__)
+ROOT = os.path.dirname(os.path.dirname(HERE))
+BUNDLED_DB = os.path.join(ROOT, "deploy", "crawlx-demo.db")
+
+# Serverless hosts (Vercel) freeze the function after the response is sent, so
+# background threads cannot keep crawling and only /tmp is writable.  In that
+# mode crawls run inside the request with a time budget, and the database
+# starts as a copy of a pre-crawled demo index.
+SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("CRAWLX_SERVERLESS"))
+SERVERLESS_LIMITS = {"max_pages": 120, "workers": 16, "time_limit": 40.0}
+
+
+def default_db_path() -> str:
+    if not SERVERLESS:
+        return os.environ.get("CRAWLX_DB", "crawlx.db")
+    path = "/tmp/crawlx.db"
+    if not os.path.exists(path) and os.path.exists(BUNDLED_DB):
+        shutil.copyfile(BUNDLED_DB, path)
+    return path
+
+
+class JobManager:
+    """Runs crawls and benchmarks in background threads and keeps live engines."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self.engines: Dict[int, CrawlEngine] = {}
+        self.bench_progress: Dict[int, dict] = {}
+        self.lock = threading.Lock()
+
+    def start_crawl(self, config: CrawlConfig) -> int:
+        if SERVERLESS:
+            config.mode = "threads" if config.mode == "processes" else config.mode
+            config.max_pages = min(config.max_pages, SERVERLESS_LIMITS["max_pages"])
+            config.workers = min(config.workers, SERVERLESS_LIMITS["workers"])
+            config.time_limit = SERVERLESS_LIMITS["time_limit"]
+        engine = CrawlEngine(config, self.db)
+        with self.lock:
+            self.engines[engine.job_id] = engine
+        if SERVERLESS:
+            engine.run()          # synchronous: the request returns when the crawl is done
+        else:
+            threading.Thread(target=engine.run, name=f"crawlx-job-{engine.job_id}", daemon=True).start()
+        return engine.job_id
+
+    def engine(self, job_id: int) -> Optional[CrawlEngine]:
+        with self.lock:
+            return self.engines.get(job_id)
+
+    def running(self) -> int:
+        with self.lock:
+            return sum(1 for e in self.engines.values() if e.status in ("created", "running"))
+
+    def start_benchmark(self, params: dict) -> int:
+        from ..benchmark import run_benchmark
+
+        bench_id = self.db.create_benchmark(params)
+        self.bench_progress[bench_id] = {"stage": "starting"}
+
+        def work() -> None:
+            def progress(stage: str, info: dict) -> None:
+                self.bench_progress[bench_id] = {"stage": stage, **info}
+            try:
+                result = run_benchmark(params.get("seeds") or None, progress=progress, **{
+                    k: v for k, v in params.items() if k != "seeds"})
+                self.db.update_benchmark(bench_id, "finished", result)
+            except Exception as exc:  # pragma: no cover - shown in the UI
+                self.db.update_benchmark(bench_id, "failed", {"error": str(exc)})
+            finally:
+                self.bench_progress.pop(bench_id, None)
+
+        threading.Thread(target=work, name=f"crawlx-bench-{bench_id}", daemon=True).start()
+        return bench_id
+
+
+def _int(value, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(value, default: float, lo: float, hi: float) -> float:
+    try:
+        return max(lo, min(hi, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def create_app(db_path: str | None = None) -> FastAPI:
+    db = Database(db_path or default_db_path())
+    db.mark_interrupted_jobs()
+    jobs = JobManager(db)
+    app = FastAPI(title="CrawlX", version="1.0.0")
+    app.state.db = db
+    app.state.jobs = jobs
+    templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+    templates.env.globals["serverless"] = SERVERLESS
+    templates.env.globals["limits"] = SERVERLESS_LIMITS
+    templates.env.filters["fmt"] = lambda v, d=2: f"{v:,.{d}f}" if isinstance(v, (int, float)) else v
+    app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
+    def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, {"active": name.split(".")[0], **ctx})
+
+    # ------------------------------------------------------------ pages
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request):
+        return render(request, "index.html", stats=db.stats(), jobs_list=db.list_jobs(12),
+                      hosts=db.top_hosts(8), modes=MODES, strategies=STRATEGIES,
+                      running=jobs.running(), defaults=CrawlConfig())
+
+    @app.post("/crawl")
+    def start_crawl(seeds: str = Form(""), mode: str = Form("threads"), workers: str = Form("4"),
+                    strategy: str = Form("dynamic"), max_pages: str = Form("200"), max_depth: str = Form("3"),
+                    delay: str = Form("0.25"), max_per_domain: str = Form("2"), same_domain: str = Form(None),
+                    respect_robots: str = Form(None), use_demo: str = Form(None)):
+        seed_list = [s.strip() for s in seeds.replace(",", "\n").splitlines() if s.strip()]
+        seed_list = [s if "://" in s else "https://" + s for s in seed_list]
+        if use_demo:
+            from ..demosite import shared_demo_sites
+            seed_list += shared_demo_sites().urls
+        try:
+            cfg = CrawlConfig(
+                seeds=seed_list, mode=mode if mode in MODES else "threads",
+                strategy=strategy if strategy in STRATEGIES else "dynamic",
+                workers=_int(workers, 4, 1, 64), max_pages=_int(max_pages, 200, 1, 100_000),
+                max_depth=_int(max_depth, 3, 0, 50), delay=_float(delay, 0.25, 0, 60),
+                max_per_domain=_int(max_per_domain, 2, 1, 64), same_domain=bool(same_domain),
+                respect_robots=bool(respect_robots)).validate()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        job_id = jobs.start_crawl(cfg)
+        return RedirectResponse(f"/jobs/{job_id}", status_code=303)
+
+    @app.get("/jobs/{job_id}", response_class=HTMLResponse)
+    def job_page(request: Request, job_id: int):
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(404, "job not found")
+        return render(request, "job.html", job=job)
+
+    @app.get("/search", response_class=HTMLResponse)
+    def search_page(request: Request, q: str = "", page: int = 1, site: str = ""):
+        res = search(db, q, page=max(1, page), host=site or None) if (q.strip() or site) else None
+        return render(request, "search.html", q=q, res=res, site=site, stats=db.stats())
+
+    @app.get("/pages/{page_id}", response_class=HTMLResponse)
+    def page_detail(request: Request, page_id: int):
+        page = db.get_page(page_id)
+        if not page:
+            raise HTTPException(404, "page not found")
+        return render(request, "page.html", page=page)
+
+    @app.get("/benchmark", response_class=HTMLResponse)
+    def benchmark_page(request: Request, id: Optional[int] = None):
+        benches = db.list_benchmarks(10)
+        current = db.get_benchmark(id) if id else next((b for b in benches if b["status"] == "finished"), None)
+        return render(request, "benchmark.html", benches=benches, current=current,
+                      progress=jobs.bench_progress)
+
+    @app.post("/benchmark")
+    def start_benchmark(workers: str = Form("1,2,4,8,16"), modes: list[str] = Form(["threads"]),
+                        strategies: list[str] = Form(["static", "dynamic"]), max_pages: str = Form("240"),
+                        latency_ms: str = Form("60"), skew: str = Form("3"), repeats: str = Form("1"),
+                        seeds: str = Form("")):
+        if SERVERLESS:
+            raise HTTPException(503, "benchmarks take minutes and cannot run on a serverless host; "
+                                     "run `python -m crawlx benchmark` locally")
+        worker_list = sorted({_int(w, 1, 1, 64) for w in workers.replace(" ", "").split(",") if w})[:8] or [1, 2, 4]
+        params = {
+            "workers": worker_list,
+            "modes": [m for m in modes if m in ("threads", "processes")] or ["threads"],
+            "strategies": [s for s in strategies if s in STRATEGIES] or ["dynamic"],
+            "max_pages": _int(max_pages, 240, 10, 5000), "latency_ms": _float(latency_ms, 60, 0, 2000),
+            "skew": _float(skew, 3, 1, 20), "repeats": _int(repeats, 1, 1, 5),
+            "seeds": [s.strip() for s in seeds.splitlines() if s.strip()],
+        }
+        if params["seeds"]:   # be polite to real websites
+            params.update(delay=0.25, max_per_domain=2)
+        bench_id = jobs.start_benchmark(params)
+        return RedirectResponse(f"/benchmark?id={bench_id}", status_code=303)
+
+    @app.get("/about", response_class=HTMLResponse)
+    def about(request: Request):
+        return render(request, "about.html")
+
+    # -------------------------------------------------------------- API
+    @app.get("/api/jobs/{job_id}")
+    def api_job(job_id: int):
+        engine = jobs.engine(job_id)
+        if engine is not None and engine.status in ("created", "running"):
+            return JSONResponse(engine.snapshot())
+        job = db.get_job(job_id)
+        if not job:
+            raise HTTPException(404, "job not found")
+        s = job["summary"] or {}
+        return JSONResponse({
+            "job_id": job_id, "status": job["status"], "elapsed": job["elapsed"], "pages": job["pages"],
+            "errors": job["errors"], "throughput": s.get("throughput", 0), "workers": s.get("worker_stats", []),
+            "frontier": s.get("frontier", {}), "timeline": s.get("timeline", []), "recent": s.get("recent", []),
+            "summary": s, "config": job["config"], "error": s.get("error"),
+        })
+
+    @app.post("/api/jobs/{job_id}/stop")
+    def api_stop(job_id: int):
+        engine = jobs.engine(job_id)
+        if engine is None:
+            raise HTTPException(404, "job is not running")
+        engine.stop()
+        return {"ok": True}
+
+    @app.post("/api/crawl")
+    def api_crawl(payload: dict):
+        try:
+            cfg = CrawlConfig.from_dict(payload).validate()
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        return {"job_id": jobs.start_crawl(cfg)}
+
+    @app.get("/api/search")
+    def api_search(q: str, page: int = 1, per_page: int = 10, site: str = ""):
+        res = search(db, q, page=max(1, page), per_page=max(1, min(per_page, 100)), host=site or None)
+        return {"query": res.query, "total": res.total, "page": res.page, "took_ms": round(res.took_ms, 2),
+                "results": [r.__dict__ for r in res.results], "hosts": res.hosts}
+
+    @app.get("/api/stats")
+    def api_stats():
+        return {**db.stats(), "running_jobs": jobs.running()}
+
+    @app.get("/api/benchmarks/{bench_id}")
+    def api_benchmark(bench_id: int):
+        b = db.get_benchmark(bench_id)
+        if not b:
+            raise HTTPException(404, "benchmark not found")
+        return {**b, "progress": jobs.bench_progress.get(bench_id)}
+
+    @app.post("/api/reset")
+    def api_reset():
+        if jobs.running():
+            raise HTTPException(409, "stop running crawls first")
+        db.clear()
+        return {"ok": True}
+
+    return app

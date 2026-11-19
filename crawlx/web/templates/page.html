@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title or page.url }}{% endblock %}
+{% block content %}
+<h1>{{ page.title or "(no title)" }}</h1>
+<p class="subtitle"><a href="{{ page.url }}" target="_blank" rel="noopener noreferrer" class="mono">{{ page.url }}</a></p>
+
+<div class="grid side">
+  <div class="card">
+    <h3>Extracted text</h3>
+    {% if page.description %}<p><strong>Description:</strong> {{ page.description }}</p>{% endif %}
+    {% if page.headings %}<p><strong>Headings:</strong> {{ page.headings }}</p>{% endif %}
+    <div class="text-excerpt">{{ page.text[:6000] if page.text else "(no text)" }}{% if page.text and page.text|length > 6000 %} …{% endif %}</div>
+  </div>
+  <div class="card">
+    <h3>Metadata</h3>
+    <dl class="kv">
+      <dt>Host</dt><dd class="mono">{{ page.host }}</dd>
+      <dt>HTTP status</dt><dd>{{ page.status }}</dd>
+      <dt>Content type</dt><dd>{{ page.content_type }}</dd>
+      {% if page.final_url and page.final_url != page.url %}<dt>Redirected to</dt><dd class="mono">{{ page.final_url }}</dd>{% endif %}
+      <dt>Depth</dt><dd>{{ page.depth }}</dd>
+      <dt>Words</dt><dd>{{ page.word_count }}</dd>
+      <dt>Size</dt><dd>{{ (page.bytes / 1024) | fmt(1) }} KB</dd>
+      <dt>Fetch time</dt><dd>{{ page.fetch_ms | fmt(0) }} ms</dd>
+      <dt>Crawled by</dt><dd>worker {{ page.worker_id }} in <a href="/jobs/{{ page.job_id }}">job #{{ page.job_id }}</a></dd>
+      <dt>PageRank</dt><dd>{{ page.pagerank | fmt(6) }}</dd>
+      {% if page.error %}<dt>Error</dt><dd>{{ page.error }}</dd>{% endif %}
+    </dl>
+  </div>
+</div>
+
+<div class="grid cols-2 section">
+  <div class="card"><h3>Links out ({{ page.outlinks|length }})</h3>
+    <ul class="feed">{% for l in page.outlinks %}
+      <li><span class="t">{% if l.page_id %}<a href="/pages/{{ l.page_id }}">{{ l.title or l.dst }}</a>{% else %}<span class="mono">{{ l.dst }}</span>{% endif %}{% if l.anchor %} <span class="help">“{{ l.anchor }}”</span>{% endif %}</span></li>
+    {% else %}<li class="empty">none</li>{% endfor %}</ul>
+  </div>
+  <div class="card"><h3>Links in ({{ page.inlinks|length }})</h3>
+    <ul class="feed">{% for l in page.inlinks %}
+      <li><span class="t">{% if l.page_id %}<a href="/pages/{{ l.page_id }}">{{ l.title or l.src }}</a>{% else %}<span class="mono">{{ l.src }}</span>{% endif %}</span></li>
+    {% else %}<li class="empty">none</li>{% endfor %}</ul>
+  </div>
+</div>
+{% endblock %}

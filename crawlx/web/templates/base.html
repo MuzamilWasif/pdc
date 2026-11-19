@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CrawlX{% endblock %} · CrawlX</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/chart.umd.min.js"></script>
+  <script src="/static/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="container">
+    <a class="brand" href="/">Crawl<span>X</span></a>
+    <nav class="nav">
+      <a href="/" class="{{ 'active' if active == 'index' or active == 'job' }}">Dashboard</a>
+      <a href="/search" class="{{ 'active' if active == 'search' or active == 'page' }}">Search</a>
+      <a href="/benchmark" class="{{ 'active' if active == 'benchmark' }}">Performance</a>
+      <a href="/about" class="{{ 'active' if active == 'about' }}">About</a>
+    </nav>
+    {% if active != 'search' %}
+    <form class="top-search" action="/search"><input type="search" name="q" placeholder="Search crawled pages…"></form>
+    {% endif %}
+  </div>
+</header>
+<main><div class="container">{% block content %}{% endblock %}</div></main>
+</body>
+</html>

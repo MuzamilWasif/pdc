@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+<p class="subtitle">Crawl websites with many workers at once, then search what was collected.</p>
+
+<div class="tiles">
+  <div class="tile"><div class="label">Pages indexed</div><div class="value">{{ "{:,}".format(stats.ok) }}</div><div class="hint">{{ stats.errors }} failed fetches</div></div>
+  <div class="tile"><div class="label">Websites</div><div class="value">{{ stats.hosts }}</div><div class="hint">distinct hosts</div></div>
+  <div class="tile"><div class="label">Links</div><div class="value">{{ "{:,}".format(stats.links) }}</div><div class="hint">in the link graph</div></div>
+  <div class="tile"><div class="label">Words</div><div class="value">{{ "{:,}".format(stats.words) }}</div><div class="hint">{{ (stats.bytes / 1048576) | fmt(1) }} MB downloaded</div></div>
+  <div class="tile"><div class="label">Crawl jobs</div><div class="value">{{ stats.jobs }}</div><div class="hint">{{ running }} running now</div></div>
+</div>
+
+<div class="grid side">
+  <div class="card">
+    <h2>Start a crawl</h2>
+    {% if serverless %}<div class="notice">Hosted (serverless) demo: a crawl runs inside one request, so it is capped at
+      {{ limits.max_pages }} pages, {{ limits.workers }} workers and {{ limits.time_limit|int }} s, and process mode falls back to threads.
+      Data is temporary. Run CrawlX locally for full-size crawls and benchmarks.</div>{% endif %}
+    <form method="post" action="/crawl" id="crawl-form">
+      <div class="field">
+        <label for="seeds">Seed URLs <span class="help">(one per line)</span></label>
+        <textarea id="seeds" name="seeds" placeholder="https://quotes.toscrape.com/&#10;https://books.toscrape.com/"></textarea>
+        <label class="check"><input type="checkbox" name="use_demo" value="1" id="use_demo"> Add the built-in demo websites (local, always available)</label>
+      </div>
+      <div class="row">
+        <div class="field"><label for="mode">Execution mode</label>
+          <select id="mode" name="mode">
+            <option value="threads" selected>threads (I/O parallel)</option>
+            <option value="processes">processes (multi-core)</option>
+            <option value="sequential">sequential (baseline)</option>
+          </select></div>
+        <div class="field"><label for="workers">Workers</label><input id="workers" type="number" name="workers" min="1" max="64" value="{{ defaults.workers }}"></div>
+        <div class="field"><label for="strategy">Load balancing</label>
+          <select id="strategy" name="strategy">
+            <option value="dynamic" selected>dynamic (work stealing)</option>
+            <option value="static">static (hash partitions)</option>
+          </select></div>
+      </div>
+      <div class="row">
+        <div class="field"><label for="max_pages">Max pages</label><input id="max_pages" type="number" name="max_pages" min="1" value="{{ defaults.max_pages }}"></div>
+        <div class="field"><label for="max_depth">Max depth</label><input id="max_depth" type="number" name="max_depth" min="0" value="{{ defaults.max_depth }}"></div>
+        <div class="field"><label for="delay">Delay / host (s)</label><input id="delay" type="number" step="0.05" name="delay" min="0" value="{{ defaults.delay }}"></div>
+        <div class="field"><label for="max_per_domain">Parallel / host</label><input id="max_per_domain" type="number" name="max_per_domain" min="1" value="{{ defaults.max_per_domain }}"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="same_domain" value="1" checked> Stay on the seed websites</label>
+      <label class="check"><input type="checkbox" name="respect_robots" value="1" checked> Respect robots.txt</label>
+      <div style="margin-top:14px"><button class="btn" type="submit">Start crawl</button></div>
+    </form>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Top websites</h2>
+      {% if hosts %}
+        {% for h in hosts %}<div class="facet"><a href="/search?q=&site={{ h.host }}" class="mono">{{ h.host }}</a><span>{{ h.pages }}</span></div>{% endfor %}
+      {% else %}<div class="empty">Nothing crawled yet.</div>{% endif %}
+    </div>
+    <div class="card">
+      <h2>Quick search</h2>
+      <form action="/search" class="search-box"><input type="search" name="q" placeholder="e.g. consensus raft"><button class="btn">Go</button></form>
+    </div>
+  </div>
+</div>
+
+<div class="card section">
+  <h2>Recent crawl jobs</h2>
+  {% if jobs_list %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>#</th><th>Status</th><th>Mode</th><th class="num">Workers</th><th>Balancing</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Time (s)</th><th class="num">Pages/s</th><th>Seeds</th></tr></thead>
+    <tbody>
+    {% for j in jobs_list %}
+      <tr>
+        <td><a href="/jobs/{{ j.id }}">{{ j.id }}</a></td>
+        <td><span class="pill {{ j.status }}">{{ j.status }}</span></td>
+        <td>{{ j.mode }}</td><td class="num">{{ j.workers }}</td><td>{{ j.strategy }}</td>
+        <td class="num">{{ j.pages }}</td><td class="num">{{ j.errors }}</td>
+        <td class="num">{{ j.elapsed | fmt(2) }}</td>
+        <td class="num">{{ (j.summary.throughput if j.summary else 0) | fmt(1) }}</td>
+        <td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">{{ j.seeds[0] }}{% if j.seeds|length > 1 %} +{{ j.seeds|length - 1 }}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<div class="empty">No crawls yet. Tick “demo websites” above for a first run that works offline.</div>{% endif %}
+</div>
+<script>
+document.getElementById("crawl-form").addEventListener("submit", e => {
+  const seeds = document.getElementById("seeds").value.trim();
+  if (!seeds && !document.getElementById("use_demo").checked) {
+    e.preventDefault(); alert("Enter at least one seed URL or tick the demo websites.");
+  }
+});
+document.getElementById("mode").addEventListener("change", e => {
+  if (e.target.value === "sequential") document.getElementById("workers").value = 1;
+});
+</script>
+{% endblock %}

@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ q or "Search" }}{% endblock %}
+{% block content %}
+<div class="search-hero">
+  {% if not res %}<h1>Crawl<span style="color:var(--accent)">X</span> Search</h1>
+  <p class="subtitle">{{ "{:,}".format(stats.ok) }} pages from {{ stats.hosts }} websites indexed · BM25 relevance + PageRank</p>{% endif %}
+  <form class="search-box" action="/search">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search crawled pages…  (try “quoted phrases” or site:host)" autofocus>
+    {% if site %}<input type="hidden" name="site" value="{{ site }}">{% endif %}
+    <button class="btn">Search</button>
+  </form>
+</div>
+
+{% if res %}
+<div class="grid side section">
+  <div class="results">
+    <p class="help">About {{ res.total }} result{{ "s" if res.total != 1 }} ({{ res.took_ms | fmt(1) }} ms){% if res.mode == "browse" %} · browsing by PageRank{% endif %}{% if res.mode == "any term" %} · no page had every word, showing pages with any of them{% endif %}{% if site %} · only <span class="mono">{{ site }}</span> <a href="/search?q={{ q | urlencode }}">(clear)</a>{% endif %}</p>
+    {% for r in res.results %}
+    <div class="result">
+      <div class="r-url">{{ r.url }}</div>
+      {% if r.host.startswith("127.0.0.1") or r.host.startswith("localhost") %}
+      <a class="r-title" href="/pages/{{ r.id }}">{{ r.title }}</a>
+      {% else %}
+      <a class="r-title" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">{{ r.title }}</a>
+      {% endif %}
+      <div class="r-snippet">{{ r.snippet_html | safe }}</div>
+      <div class="r-meta">score {{ r.score | fmt(2) }} · bm25 {{ r.bm25 | fmt(2) }} · pagerank {{ r.pagerank | fmt(5) }} · <a href="/pages/{{ r.id }}">cached copy &amp; links</a></div>
+    </div>
+    {% else %}
+    <div class="empty">No pages match “{{ q }}”.</div>
+    {% endfor %}
+    {% if res.pages > 1 %}
+    <div class="pager">
+      {% set ns = namespace(gap=false) %}
+      {% for p in range(1, res.pages + 1) %}
+        {% if p == res.page %}<span class="current">{{ p }}</span>{% set ns.gap = false %}
+        {% elif p <= 2 or p > res.pages - 2 or (p - res.page)|abs <= 2 %}<a href="/search?q={{ q | urlencode }}&page={{ p }}{% if site %}&site={{ site | urlencode }}{% endif %}">{{ p }}</a>{% set ns.gap = false %}
+        {% elif not ns.gap %}<span class="gap">…</span>{% set ns.gap = true %}{% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  <div>
+    {% if res.hosts %}
+    <div class="card"><h3>Filter by website</h3>
+      {% for h in res.hosts %}<div class="facet"><a class="mono" href="/search?q={{ q | urlencode }}&site={{ h.host | urlencode }}">{{ h.host }}</a><span>{{ h.count }}</span></div>{% endfor %}
+    </div>
+    {% endif %}
+    <div class="card section"><h3>Search tips</h3>
+      <p class="help">All words must match (prefix match: <code>paral</code> finds <em>parallel</em>). Use <code>"exact phrase"</code>, or <code>site:host</code> to restrict to one website. Results rank by BM25 text relevance (title weighted 10×) multiplied by a PageRank boost.</p>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
