@@ -24,8 +24,8 @@ It was built as a **Parallel & Distributed Computing (PDC)** project. Every impo
 ## Quick start
 
 ```bash
-git clone https://github.com/MuzamilWasif/PDC-project.git
-cd PDC-project
+git clone https://github.com/MuzamilWasif/pdc.git
+cd pdc
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
 python -m crawlx serve                                  # open http://127.0.0.1:8000
