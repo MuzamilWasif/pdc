@@ -69,6 +69,20 @@ def build_match(query: str, any_term: bool = False) -> Optional[str]:
     return (" OR " if any_term else " AND ").join(parts)
 
 
+def host_filter(host: str, column: str = "host") -> tuple:
+    """SQL condition matching a website: the exact host, that host on any port, or a subdomain.
+
+    ``site:example.com`` matches example.com and blog.example.com, but not myexample.com.
+    """
+    h = host.lower().strip().rstrip("/")
+    if "://" in h:
+        h = h.split("://", 1)[1].split("/", 1)[0]
+    esc = h.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    cond = (f"({column} = ? OR {column} LIKE ? ESCAPE '\\' OR {column} LIKE ? ESCAPE '\\' "
+            f"OR {column} LIKE ? ESCAPE '\\')")
+    return cond, [h, esc + ":%", "%." + esc, "%." + esc + ":%"]
+
+
 def _snippet_html(raw: str) -> str:
     escaped = html.escape(raw or "")
     return escaped.replace(_HL_OPEN, "<mark>").replace(_HL_CLOSE, "</mark>")
@@ -97,8 +111,9 @@ def search(db: Database, query: str, page: int = 1, per_page: int = 10,
                    "WHERE pages_fts MATCH ? AND p.error IS NULL")
             params: list = [match]
             if host:
-                sql += " AND p.host LIKE ?"
-                params.append(f"%{host}%")
+                cond, hp = host_filter(host, "p.host")
+                sql += " AND " + cond
+                params += hp
             if job_id:
                 sql += " AND p.job_id = ?"
                 params.append(job_id)
@@ -110,10 +125,11 @@ def search(db: Database, query: str, page: int = 1, per_page: int = 10,
                 break
         if build_match(text_query) is None and host:
             # no words, only site:host -> browse that website by PageRank
+            cond, hp = host_filter(host)
             rows = conn.execute(
                 "SELECT id, url, title, host, pagerank, -pagerank AS rank, substr(text, 1, 220) AS snip, "
-                "description FROM pages WHERE error IS NULL AND host LIKE ? ORDER BY pagerank DESC LIMIT ?",
-                (f"%{host}%", CANDIDATES)).fetchall()
+                f"description FROM pages WHERE error IS NULL AND {cond} ORDER BY pagerank DESC LIMIT ?",
+                hp + [CANDIDATES]).fetchall()
             response.mode = "browse"
 
     scored = []

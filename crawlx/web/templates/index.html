@@ -92,7 +92,7 @@
     <div class="card">
       <div class="card-head"><h2>Top websites</h2><a class="right help" href="/insights">all insights →</a></div>
       {% if hosts %}
-        {% for h in hosts %}<div class="facet"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i style="width:9px;height:9px;border-radius:50%;flex:none" data-host="{{ h.host }}"></i><a href="/search?q=&site={{ h.host }}" class="mono" style="overflow:hidden;text-overflow:ellipsis">{{ h.host }}</a></span><b>{{ h.pages }}</b></div>{% endfor %}
+        {% for h in hosts %}<div class="facet"><span style="display:flex;align-items:center;gap:8px;min-width:0"><i style="width:9px;height:9px;border-radius:50%;flex:none" data-host="{{ h.host }}"></i><a href="/search?q=&site={{ h.host | urlencode }}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{ h.host }}">{{ site_name(h.host) }}{% if is_local(h.host) %} <span class="tag">demo</span>{% endif %}</a></span><b>{{ h.pages }}</b></div>{% endfor %}
       {% else %}<div class="empty">Nothing crawled yet.</div>{% endif %}
     </div>
   </div>

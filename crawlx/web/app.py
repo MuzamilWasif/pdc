@@ -55,9 +55,15 @@ class JobManager:
             config.max_pages = min(config.max_pages, SERVERLESS_LIMITS["max_pages"])
             config.workers = min(config.workers, SERVERLESS_LIMITS["workers"])
             config.time_limit = SERVERLESS_LIMITS["time_limit"]
+            config.block_private = True
         engine = CrawlEngine(config, self.db)
         with self.lock:
             self.engines[engine.job_id] = engine
+            # keep finished engines only for the most recent jobs (they hold live data in memory);
+            # older jobs are served from the database
+            done = [j for j, e in self.engines.items() if e.status not in ("created", "running")]
+            for old in sorted(done)[:-10]:
+                self.engines.pop(old, None)
         if SERVERLESS:
             engine.run()          # synchronous: the request returns when the crawl is done
         else:
@@ -133,9 +139,16 @@ def create_app(db_path: str | None = None) -> FastAPI:
     app = FastAPI(title="CrawlX", version="1.0.0")
     app.state.db = db
     app.state.jobs = jobs
+    if not SERVERLESS and not os.environ.get("CRAWLX_NO_DEMO"):
+        # Start the built-in demo websites with the server, so links to demo pages
+        # stored in the database open even before the next demo crawl.
+        from ..demosite import shared_demo_sites
+        threading.Thread(target=shared_demo_sites, name="crawlx-demo-sites", daemon=True).start()
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
     templates.env.globals["serverless"] = SERVERLESS
     templates.env.globals["limits"] = SERVERLESS_LIMITS
+    templates.env.globals["site_name"] = lambda host: insights.site_name(db, host)
+    templates.env.globals["is_local"] = insights.is_local
     templates.env.filters["fmt"] = lambda v, d=2: f"{v:,.{d}f}" if isinstance(v, (int, float)) else v
     app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
 
@@ -242,7 +255,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.get("/about", response_class=HTMLResponse)
     def about(request: Request):
-        return render(request, "about.html")
+        from ..demosite import DEMO_SETTINGS, TOPICS
+        names = [TOPICS[i % len(TOPICS)][0] + " Hub" for i in range(DEMO_SETTINGS["count"])]
+        return render(request, "about.html", demo_names=names)
 
     # -------------------------------------------------------------- API
     @app.get("/api/jobs/{job_id}")
@@ -338,6 +353,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     @app.post("/api/reset")
     def api_reset():
+        if SERVERLESS:
+            raise HTTPException(403, "resetting the database is disabled on the hosted demo")
         if jobs.running():
             raise HTTPException(409, "stop running crawls first")
         db.clear()

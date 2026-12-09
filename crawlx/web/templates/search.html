@@ -26,12 +26,12 @@
 <div class="grid side section">
   <div class="results">
     {% if suggestion %}<div class="dym">Did you mean <a href="/search?q={{ suggestion | urlencode }}"><b><i>{{ suggestion }}</i></b></a>?</div>{% endif %}
-    <p class="help">About <b>{{ res.total }}</b> result{{ "s" if res.total != 1 }} ({{ res.took_ms | fmt(1) }} ms){% if res.mode == "browse" %} · browsing by PageRank{% endif %}{% if res.mode == "any term" %} · no page had every word, showing pages with any of them{% endif %}{% if site %} · only <span class="mono">{{ site }}</span> <a href="/search?q={{ q | urlencode }}">(clear)</a>{% endif %}</p>
+    <p class="help">About <b>{{ res.total }}</b> result{{ "s" if res.total != 1 }} ({{ res.took_ms | fmt(1) }} ms){% if res.mode == "browse" %} · browsing by PageRank{% endif %}{% if res.mode == "any term" %} · no page had every word, showing pages with any of them{% endif %}{% if site %} · only <b>{{ site_name(site) }}</b> <a href="/search?q={{ q | urlencode }}">(clear)</a>{% endif %}</p>
     {% set top = (res.results[0].score if res.results else 1) or 1 %}
     {% for r in res.results %}
     {% set local = r.host.startswith("127.0.0.1") or r.host.startswith("localhost") %}
     <div class="result">
-      <div class="r-url"><span class="favicon" data-host="{{ r.host }}">{{ r.host[:1] | upper }}</span>{{ r.url }}</div>
+      {% set sname = site_name(r.host) %}<div class="r-url"><span class="favicon" data-host="{{ r.host }}">{{ sname[:1] | upper }}</span><b class="r-site">{{ sname }}</b>{% if local %}<span class="tag">demo</span>{% endif %}<span class="r-path">{{ r.url }}</span></div>
       <a class="r-title" href="{{ '/pages/%d' % r.id if local else r.url }}" {% if not local %}target="_blank" rel="noopener noreferrer"{% endif %}>{{ r.title }}</a>
       <div class="r-snippet">{{ r.snippet_html | safe }}</div>
       <div class="r-meta">
@@ -61,7 +61,7 @@
   <div class="grid" style="align-content:start">
     {% if res.hosts %}
     <div class="card"><h3>Filter by website</h3>
-      {% for h in res.hosts %}<div class="facet"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%;flex:none"></i><a class="mono" href="/search?q={{ q | urlencode }}&site={{ h.host | urlencode }}">{{ h.host }}</a></span><b>{{ h.count }}</b></div>{% endfor %}
+      {% for h in res.hosts %}<div class="facet"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%;flex:none"></i><a href="/search?q={{ q | urlencode }}&site={{ h.host | urlencode }}" title="{{ h.host }}">{{ site_name(h.host) }}</a></span><b>{{ h.count }}</b></div>{% endfor %}
     </div>
     {% endif %}
     <div class="card"><h3>Search tips</h3>

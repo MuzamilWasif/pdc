@@ -2,7 +2,12 @@
 {% block title %}{{ page.title or page.url }}{% endblock %}
 {% block content %}
 <h1>{{ page.title or "(no title)" }}</h1>
-<p class="subtitle"><a href="{{ page.url }}" target="_blank" rel="noopener noreferrer" class="mono">{{ page.url }}</a></p>
+<p class="subtitle">{{ site_name(page.host) }} ·
+  {% if is_local(page.host) and serverless %}<span class="mono">{{ page.url }}</span></p>
+<div class="note">This page comes from one of CrawlX's <b>built-in demo websites</b>. Those sites only exist while CrawlX runs on your own computer, so on this hosted copy you see the stored copy below instead of the live page.</div>
+  {% else %}<a href="{{ page.url }}" target="_blank" rel="noopener noreferrer" class="mono">{{ page.url }}</a> ↗</p>
+  {% if is_local(page.host) %}<div class="note">This page comes from one of CrawlX's <b>built-in demo websites</b>: small websites that CrawlX itself serves on your computer, with generated articles, so crawls work offline and give repeatable results.</div>{% endif %}
+  {% endif %}
 
 <div class="grid side">
   <div class="card">
@@ -14,6 +19,7 @@
   <div class="card">
     <h3>Metadata</h3>
     <dl class="kv">
+      <dt>Website</dt><dd>{{ site_name(page.host) }}</dd>
       <dt>Host</dt><dd class="mono">{{ page.host }}</dd>
       <dt>HTTP status</dt><dd>{{ page.status }}</dd>
       <dt>Content type</dt><dd>{{ page.content_type }}</dd>
@@ -32,7 +38,7 @@
 {% if related %}
 <div class="card section"><h3>Related pages</h3>
   <div class="grid cols-3">{% for r in related %}
-    <a class="feature" href="/pages/{{ r.id }}" style="padding:14px"><b style="font-size:14px">{{ r.title or r.url }}</b><span class="mono" style="font-size:12px">{{ r.host }}</span></a>
+    <a class="feature" href="/pages/{{ r.id }}" style="padding:14px"><b style="font-size:14px">{{ r.title or r.url }}</b><span style="font-size:12px">{{ site_name(r.host) }}</span></a>
   {% endfor %}</div>
 </div>
 {% endif %}

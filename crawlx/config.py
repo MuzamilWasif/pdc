@@ -37,6 +37,11 @@ class CrawlConfig:
     # Storage
     store_text_chars: int = 50_000
 
+    # Refuse private, loopback and link-local addresses (except the built-in demo
+    # sites).  Turned on for the public hosted demo so visitors cannot make the
+    # server fetch internal services.
+    block_private: bool = False
+
     # Stop the crawl after this many seconds (0 = no limit); used on serverless hosts
     time_limit: float = 0.0
 

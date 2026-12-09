@@ -154,11 +154,16 @@ class DemoSites:
         self._threads: List[threading.Thread] = []
 
     def start(self) -> "DemoSites":
-        for i, site in enumerate(self.sites):
-            port = self.base_port + i if self.base_port else 0
-            server = _QuietServer((self.host, port), _make_handler(site))
-            site.base = f"http://{self.host}:{server.server_address[1]}"
-            self.servers.append(server)
+        try:
+            self._bind(self.base_port)
+        except OSError:
+            if not self.base_port:
+                raise
+            # a fixed port is taken (another CrawlX is running?): fall back to free ports
+            for server in self.servers:
+                server.server_close()
+            self.servers = []
+            self._bind(0)
         for site in self.sites:
             site.peers = [s.base for s in self.sites if s is not site]
         for server in self.servers:
@@ -166,6 +171,13 @@ class DemoSites:
             t.start()
             self._threads.append(t)
         return self
+
+    def _bind(self, base_port: int) -> None:
+        for i, site in enumerate(self.sites):
+            port = base_port + i if base_port else 0
+            server = _QuietServer((self.host, port), _make_handler(site))
+            site.base = f"http://{self.host}:{server.server_address[1]}"
+            self.servers.append(server)
 
     @property
     def urls(self) -> List[str]:
@@ -191,10 +203,33 @@ _shared: Optional[DemoSites] = None
 _shared_lock = threading.Lock()
 
 
+# The web app and the bundled demo index use the same 10 sites on fixed ports, so
+# every crawl of the demo sites gets the same URLs: pages are updated instead of
+# duplicated, and links stored in the database keep working.
+DEMO_BASE_PORT = 8101
+DEMO_SETTINGS = dict(count=10, pages=100, latency_ms=60, jitter_ms=15, base_port=DEMO_BASE_PORT)
+
+
+def demo_site_name(host: str) -> Optional[str]:
+    """Readable name of a built-in demo site from its ``host:port``, else None."""
+    shared = _shared
+    if shared is not None:           # the running demo sites (their ports may differ if 8101+ was taken)
+        for site in shared.sites:
+            if site.base.endswith("//" + (host or "")):
+                return site.topic + " Hub"
+    h, _, port = (host or "").rpartition(":")
+    if h not in ("127.0.0.1", "localhost") or not port.isdigit():
+        return None
+    i = int(port) - DEMO_BASE_PORT
+    if 0 <= i < DEMO_SETTINGS["count"]:
+        return TOPICS[i % len(TOPICS)][0] + " Hub"
+    return None
+
+
 def shared_demo_sites() -> DemoSites:
     """One long-lived set of demo sites per process (used by the web app)."""
     global _shared
     with _shared_lock:
         if _shared is None:
-            _shared = DemoSites(count=6, pages=150, latency_ms=80, jitter_ms=20).start()
+            _shared = DemoSites(**DEMO_SETTINGS).start()
         return _shared

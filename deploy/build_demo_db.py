@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from crawlx.config import CrawlConfig  # noqa: E402
-from crawlx.demosite import DemoSites  # noqa: E402
+from crawlx.demosite import DEMO_SETTINGS, DemoSites  # noqa: E402
 from crawlx.engine import CrawlEngine  # noqa: E402
 from crawlx.storage import Database  # noqa: E402
 
@@ -22,7 +22,9 @@ if __name__ == "__main__":
         if os.path.exists(out + suffix):
             os.remove(out + suffix)
     db = Database(out)
-    with DemoSites(count=10, pages=80, latency_ms=40, jitter_ms=10) as sites:
+    # the same sites and fixed ports as the web app and `crawlx crawl --demo`
+    with DemoSites(**DEMO_SETTINGS) as sites:
+        assert sites.urls[0].endswith(f":{DEMO_SETTINGS['base_port']}/"), "demo ports are taken: stop CrawlX first"
         for mode, strategy, workers in (("sequential", "static", 1), ("threads", "static", 8),
                                         ("threads", "dynamic", 8), ("processes", "dynamic", 4)):
             cfg = CrawlConfig(seeds=sites.urls, mode=mode, strategy=strategy, workers=workers,

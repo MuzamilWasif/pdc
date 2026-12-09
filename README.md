@@ -34,7 +34,7 @@ It was built as a **Parallel & Distributed Computing (PDC)** project. Every impo
 | **Export** | download any crawl as CSV or JSON |
 | **Design** | dark/light themes, animated hero, crawl presets, works on phones |
 | **Performance lab** | speedup, efficiency, Karp–Flatt serial fraction, Amdahl fit, utilisation, load imbalance, with charts |
-| **Demo websites** | 10 topic websites built in, with set latency, for offline and repeatable experiments |
+| **Demo websites** | 10 topic websites built in (Parallel Computing Hub, Databases Hub, …) on fixed ports 8101–8110, with set latency, for offline and repeatable experiments; shown by name everywhere |
 | **Interfaces** | web app, REST API, command line |
 
 ## Quick start
@@ -57,7 +57,7 @@ python -m crawlx crawl https://quotes.toscrape.com/ -w 4 -n 100          # crawl
 python -m crawlx search "consensus raft"                                 # search the index
 python -m crawlx benchmark --modes threads processes -w 1 2 4 8 16       # performance analysis
 python -m crawlx stats                                                   # database statistics
-python -m crawlx demo-sites --port 9001                                  # run demo sites on 9001+
+python -m crawlx demo-sites                                              # run the 10 demo sites on ports 8101-8110
 ```
 
 Use `--db file.db` to pick a database, and `python -m crawlx <command> -h` to see all options.
@@ -65,7 +65,7 @@ Use `--db file.db` to pick a database, and `python -m crawlx <command> -h` to se
 ### Tests
 
 ```bash
-python -m pytest -q        # 38 tests: units, frontier concurrency, end-to-end crawls in all modes, web app, benchmark
+python -m pytest -q        # 45 tests: units, frontier concurrency, end-to-end crawls in all modes, web app, benchmark
 ```
 
 ## Architecture
@@ -122,8 +122,9 @@ The measurements below were taken on a 4-core machine. Each run crawls 240 pages
 
 The repo includes `vercel.json` and `api/index.py`. Import the GitHub repository on [vercel.com/new](https://vercel.com/new) with the default settings, or run `vercel --prod` with the Vercel CLI.
 
-Vercel runs **serverless functions**, which has three effects:
+Vercel runs **serverless functions**, which has these effects:
 
+* crawls refuse private and internal network addresses (the built-in demo sites are allowed), and resetting the database is disabled;
 * the database starts as a copy of the pre-crawled demo index `deploy/crawlx-demo.db`, kept in `/tmp`, so new data is temporary;
 * a crawl runs inside a single request: at most 120 pages, 16 workers and 40 s, and process mode falls back to threads;
 * benchmarks are turned off there; the page shows the results that come with the demo index;

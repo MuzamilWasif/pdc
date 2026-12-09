@@ -7,12 +7,14 @@ protected by a lock and fetches each host's robots.txt only once.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import threading
 import time
 from dataclasses import dataclass
 from typing import Dict, Optional
 from urllib import robotparser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -67,6 +69,29 @@ class RobotsCache:
         return parser
 
 
+def is_private_target(url: str) -> bool:
+    """True if ``url`` points at a private, loopback, link-local or reserved address.
+
+    The built-in demo sites (127.0.0.1 on the fixed demo ports) are allowed.
+    """
+    from .demosite import demo_site_name
+    parts = urlsplit(url)
+    if demo_site_name(parts.netloc):
+        return False
+    host = parts.hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, parts.port or (443 if parts.scheme == "https" else 80),
+                                   proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        return False                     # cannot resolve: the request itself will fail
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            return True
+    return False
+
+
 class Fetcher:
     def __init__(self, config: CrawlConfig, robots: Optional[RobotsCache] = None):
         self.config = config
@@ -84,11 +109,16 @@ class Fetcher:
         result = FetchResult(url=url, final_url=url)
         start = time.perf_counter()
         try:
+            if self.config.block_private and is_private_target(url):
+                result.error = "blocked: private network address"
+                return result
             if self.config.respect_robots and not self.robots.allowed(url, self.session):
                 result.error = "blocked by robots.txt"
                 return result
-            with self.session.get(url, timeout=self.config.timeout, stream=True,
-                                  allow_redirects=True) as resp:
+            with self._get(url) as resp:
+                if resp is None:
+                    result.error = "blocked: redirect to a private network address"
+                    return result
                 result.status = resp.status_code
                 result.final_url = resp.url
                 result.content_type = resp.headers.get("Content-Type", "").split(";")[0].strip().lower()
@@ -116,5 +146,30 @@ class Fetcher:
             result.elapsed_ms = (time.perf_counter() - start) * 1000
         return result
 
+    def _get(self, url: str):
+        """GET with redirects; with ``block_private`` every redirect target is checked too."""
+        if not self.config.block_private:
+            return self.session.get(url, timeout=self.config.timeout, stream=True, allow_redirects=True)
+        for _ in range(6):
+            resp = self.session.get(url, timeout=self.config.timeout, stream=True, allow_redirects=False)
+            location = resp.headers.get("Location")
+            if not (resp.is_redirect and location):
+                return resp
+            resp.close()
+            url = urljoin(url, location)
+            if is_private_target(url):
+                return _Blocked()
+        return resp
+
     def close(self) -> None:
         self.session.close()
+
+
+class _Blocked:
+    """Context manager standing in for a refused response."""
+
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *exc):
+        return False

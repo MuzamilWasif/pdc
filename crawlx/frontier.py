@@ -97,6 +97,7 @@ class Frontier:
 
     # ------------------------------------------------------------------ input
     def add_seeds(self, urls: Iterable[str]) -> int:
+        urls = list(urls)                       # may be a generator: it is read twice
         with self.cond:
             for url in urls:
                 self.allowed_sites.add(site_key(host_of(url)))
