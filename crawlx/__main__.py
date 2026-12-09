@@ -24,8 +24,10 @@ def cmd_crawl(args) -> int:
     demo = None
     seeds = list(args.urls)
     if args.demo:
-        from .demosite import DemoSites
-        demo = DemoSites(count=args.demo_sites, pages=args.demo_pages, latency_ms=args.latency).start()
+        from .demosite import DEMO_SETTINGS, DemoSites
+        # same fixed ports as the web app, so the same pages are updated instead of duplicated
+        demo = DemoSites(**{**DEMO_SETTINGS, "count": args.demo_sites, "pages": args.demo_pages,
+                            "latency_ms": args.latency}).start()
         seeds += demo.urls
         print("Demo sites:", ", ".join(demo.urls))
     if not seeds:
@@ -165,8 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--any-domain", action="store_true", help="follow links to other websites too")
     c.add_argument("--ignore-robots", action="store_true")
     c.add_argument("--demo", action="store_true", help="also crawl the built-in local demo sites")
-    c.add_argument("--demo-sites", type=int, default=6)
-    c.add_argument("--demo-pages", type=int, default=150)
+    c.add_argument("--demo-sites", type=int, default=10)
+    c.add_argument("--demo-pages", type=int, default=100)
     c.add_argument("--latency", type=float, default=60.0, help="demo-site latency in ms")
     c.add_argument("-q", "--quiet", action="store_true")
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
@@ -202,10 +204,10 @@ def build_parser() -> argparse.ArgumentParser:
     st.set_defaults(func=cmd_stats)
 
     d = sub.add_parser("demo-sites", help="run the local demo websites")
-    d.add_argument("--sites", type=int, default=6)
-    d.add_argument("--pages", type=int, default=150)
+    d.add_argument("--sites", type=int, default=10)
+    d.add_argument("--pages", type=int, default=100)
     d.add_argument("--latency", type=float, default=60.0)
-    d.add_argument("--port", type=int, default=9001, help="first port (sites use consecutive ports)")
+    d.add_argument("--port", type=int, default=8101, help="first port (sites use consecutive ports)")
     d.set_defaults(func=cmd_demo)
     return p
 

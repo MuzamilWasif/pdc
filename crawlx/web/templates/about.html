@@ -1,10 +1,135 @@
 {% extends "base.html" %}
 {% block title %}About{% endblock %}
 {% block content %}
-<h1>How CrawlX works</h1>
-<p class="subtitle">A parallel web crawler and search engine built to demonstrate Parallel &amp; Distributed Computing concepts.</p>
+<div class="eyebrow">About this project</div>
+<h1>What is CrawlX?</h1>
+<p class="subtitle" style="max-width:820px">CrawlX is a <b>web crawler</b> with a <b>search engine</b> on top. A crawler is a program that visits web pages, reads them, follows their links to find more pages, and saves what it found. CrawlX does this with <b>many workers at the same time</b> (in parallel), and then lets you search the saved pages, much like a tiny Google. It was built for a <b>Parallel &amp; Distributed Computing (PDC)</b> course, so every page of the app also shows <em>how</em> the work was shared out and <em>how much faster</em> parallel crawling is.</p>
 
-<div class="card">
+<nav class="toc">
+  <a href="#how">How it works</a>
+  <a href="#data">Where the data comes from</a>
+  <a href="#pages">What each page shows</a>
+  <a href="#glossary">Glossary</a>
+  <a href="#pdc">PDC concepts in the code</a>
+  <a href="#arch">Architecture</a>
+</nav>
+
+<div class="card section about-section" id="how">
+  <h2>How it works, in 5 steps</h2>
+  <ol class="about-steps">
+    <li><b>You give it starting addresses</b> ("seed URLs") on the <a href="/">Dashboard</a>, or tick <em>Add the built-in demo websites</em>. You also choose how many <b>workers</b> to use and how they share the work.</li>
+    <li><b>The work is split up.</b> Every address waiting to be visited goes into a shared to-do list called the <b>frontier</b>. The frontier is divided into one part (<em>partition</em>) per worker, and every page of one website goes to the same part. With <b>dynamic</b> balancing, a worker that runs out of work <em>steals</em> some from the busiest part.</li>
+    <li><b>Workers crawl at the same time.</b> Each worker repeatedly takes an address, downloads the page, pulls out the title, description, headings, text and links, and puts the new links back into the frontier. Workers are polite: they obey each site's <code>robots.txt</code> rules and limit how often they hit the same website.</li>
+    <li><b>Pages are saved.</b> Workers hand finished pages to a single <b>storage writer</b>, which saves them in batches into a SQLite database file (<code>crawlx.db</code>) with a full-text search index. When the crawl ends, CrawlX computes <b>PageRank</b>, which scores how important each page is from how many pages link to it.</li>
+    <li><b>You explore the results.</b> <a href="/search">Search</a> the pages, view the <a href="/graph">link graph</a> and the <a href="/insights">insights</a>, and compare speeds on the <a href="/race">Race</a> and <a href="/benchmark">Performance</a> pages.</li>
+  </ol>
+</div>
+
+<div class="card section about-section" id="data">
+  <h2>Where the data comes from</h2>
+  <p>CrawlX has <b>no hidden data source</b>. Everything you see was downloaded by the crawler itself, from one of the sources below.</p>
+
+  <h3 style="margin-top:18px">1. The built-in demo websites (the default)</h3>
+  <p>Real websites are slow, change over time and may block crawlers, which makes speed measurements unreliable. So CrawlX includes <b>10 small practice websites that it runs itself</b>, on your own computer (code: <code>crawlx/demosite.py</code>). Each one has a topic:</p>
+  <div class="table-wrap"><table class="concepts source-table">
+    <thead><tr><th>Website</th><th>Address</th></tr></thead>
+    <tbody>
+      {% for name in demo_names %}<tr><td>{{ name }}</td><td class="mono">http://127.0.0.1:{{ 8101 + loop.index0 }}/</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <ul>
+    <li>Each website has a home page plus about 100 <b>generated articles</b>. The article text is built from words related to that site's topic (for example <em>raft, consensus, quorum</em> for Distributed Systems), so the search engine has meaningful words to find. The text is filler made from those words, so the sentences won't read naturally.</li>
+    <li>The same article always has the same content, so every crawl and every benchmark is <b>repeatable</b>.</li>
+    <li>Each page waits about <b>60 ms</b> before answering, to imitate real network delay. This waiting is what parallel workers can overlap.</li>
+    <li>The sites contain some problems <b>on purpose</b>, to show that the crawler handles them: links to missing pages (they show up as <b>404</b> errors), a <code>/private/</code> area that <code>robots.txt</code> forbids (shown as <b>robots.txt</b> blocks), and links between the sites.</li>
+    <li>The address <code>127.0.0.1</code> means "this computer". That is why these links only open while CrawlX is running on your machine.</li>
+  </ul>
+
+  <h3 style="margin-top:18px">2. Real websites you enter</h3>
+  <p>You can type any web address into <em>Seed URLs</em> on the Dashboard. The presets <b>quotes.toscrape.com</b> and <b>books.toscrape.com</b> are public sandbox sites made for people to practise crawling, and <b>Wikipedia (small)</b> crawls a few Wikipedia articles. These crawls download live pages from the internet at that moment, so you need a connection, and the results depend on the site.</p>
+
+  <h3 style="margin-top:18px">3. The pre-loaded data</h3>
+  <p>So that the app isn't empty the first time you open it{{ " (and on this hosted copy)" if serverless }}, it starts from a ready-made database, <code>deploy/crawlx-demo.db</code>. It holds <b>4 crawl jobs of the 10 demo websites</b> (sequential, 8 threads static, 8 threads dynamic and 4 processes) and <b>one benchmark result</b>. It was built with <code>python deploy/build_demo_db.py</code>, and you can rebuild it the same way.</p>
+
+  <h3 style="margin-top:18px">4. The benchmark measurements</h3>
+  <p>The numbers on the <a href="/benchmark">Performance</a> page come from <b>timing real crawls</b>: the same crawl of separate demo websites is run with 1, 2, 4, 8 and 16 workers, and the times are compared. The bundled result (<code>docs/results/benchmark.json</code>) was measured on a 4-core computer. Running a new benchmark replaces it with measurements from your own machine.</p>
+</div>
+
+<div class="card section about-section" id="pages">
+  <h2>What each page shows, and where its numbers come from</h2>
+  <div class="table-wrap"><table class="concepts">
+    <thead><tr><th>Page</th><th>What you see</th><th>Where it comes from</th></tr></thead>
+    <tbody>
+      <tr><td><a href="/"><strong>Dashboard</strong></a></td>
+        <td><b>Pages indexed</b>, <b>links mapped</b>, <b>websites</b>, <b>best measured speedup</b>, trending keywords, top websites, recent crawl jobs, and the form to start a crawl.</td>
+        <td>Pages indexed = saved pages that downloaded without an error. Links mapped = every link found between pages. Websites = distinct website addresses. Best speedup = the fastest result of the latest benchmark. Keywords = the most common words in page titles, headings and descriptions (words like "the" are ignored).</td></tr>
+      <tr><td><strong>Crawl job</strong></td>
+        <td>A live view of one crawl: what each worker is fetching (<em>worker lanes</em>), pages per second, how many addresses are waiting in each partition, work stolen, and the last pages fetched.</td>
+        <td>Read from the running crawler about once a second. When the crawl finishes, a summary is stored with the job in the database.</td></tr>
+      <tr><td><a href="/race"><strong>Race</strong></a></td>
+        <td>A crawler with 1 worker and one with N workers start at the same moment. The progress bars and the speedup update live.</td>
+        <td>Each race starts two fresh, identical sets of 6 demo websites, one per crawler, so they don't slow each other down. Race pages are <b>not</b> saved to the database.</td></tr>
+      <tr><td><a href="/search"><strong>Search</strong></a></td>
+        <td>Results ranked by relevance, with highlighted words, a website filter, "did you mean", and a "why this result?" breakdown.</td>
+        <td>The full-text index of the saved pages. The score is <b>BM25</b> (how well the words match; title words count 10×, headings 5×) multiplied by a boost from <b>PageRank</b>.</td></tr>
+      <tr><td><a href="/graph"><strong>Graph</strong></a></td>
+        <td>The most important pages drawn as circles, with lines for the links between them. Bigger circle = higher PageRank, and each colour is one website.</td>
+        <td>The top 100/250/500 pages by PageRank, and the links between them, from the database.</td></tr>
+      <tr><td><a href="/insights"><strong>Insights</strong></a></td>
+        <td>Pages per website, response codes (200 = OK, 404 = missing, robots.txt = not allowed), link depth, download-time histogram, most important pages and a topic cloud.</td>
+        <td>Counted from the saved pages. You can choose one crawl job or all of them.</td></tr>
+      <tr><td><a href="/benchmark"><strong>Performance</strong></a></td>
+        <td>Speedup, efficiency, serial fraction and load-imbalance charts, and an Amdahl's-law simulator with sliders.</td>
+        <td>Benchmark runs (see "The benchmark measurements" above). The simulator is pure formulas, and its dots are your measurements.</td></tr>
+      <tr><td><strong>Page details</strong></td>
+        <td>The text CrawlX extracted from one page, its metadata, related pages, and its links in and out.</td>
+        <td>The stored copy in the database, so it works even when the website itself is offline.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="help" style="margin-top:10px">Everything can also be downloaded as CSV or JSON (the buttons on the Dashboard and job pages) or read from the REST API, for example <code>/api/stats</code>, <code>/api/search?q=raft</code> and <code>/api/insights</code>.</p>
+</div>
+
+<div class="card section about-section" id="glossary">
+  <h2>Glossary</h2>
+  <div class="table-wrap"><table class="concepts">
+    <tbody>
+      <tr><td><strong>Seed URL</strong></td><td>A starting address. The crawler begins here and follows links outward.</td></tr>
+      <tr><td><strong>Frontier</strong></td><td>The shared to-do list of addresses waiting to be visited.</td></tr>
+      <tr><td><strong>Worker</strong></td><td>One independent crawler loop: take address → download → read → add new links.</td></tr>
+      <tr><td><strong>Threads vs processes</strong></td><td><em>Threads</em> share one program and are ideal while waiting for the network. <em>Processes</em> are separate programs that can use several CPU cores, but they must send work back and forth as messages.</td></tr>
+      <tr><td><strong>Static / dynamic balancing</strong></td><td><em>Static</em>: each worker only does its own share, so a big website can overload one worker. <em>Dynamic (work stealing)</em>: idle workers take work from busy ones.</td></tr>
+      <tr><td><strong>Depth</strong></td><td>How many links away from a seed a page is. The seed is depth 0, and pages it links to are depth 1.</td></tr>
+      <tr><td><strong>robots.txt</strong></td><td>A file in which a website lists the areas that crawlers must not visit. CrawlX obeys it.</td></tr>
+      <tr><td><strong>Speedup S(p)</strong></td><td>Time with 1 worker ÷ time with p workers. A speedup of 5× means five times faster.</td></tr>
+      <tr><td><strong>Efficiency</strong></td><td>Speedup ÷ workers, which shows how well each extra worker is used (100% is perfect).</td></tr>
+      <tr><td><strong>Karp–Flatt / serial fraction</strong></td><td>An estimate of the share of the work that cannot run in parallel, calculated from the measured speedups.</td></tr>
+      <tr><td><strong>Amdahl's law</strong></td><td>If a fraction <i>f</i> of the work is serial, the speedup can never exceed 1/<i>f</i>, however many workers you add.</td></tr>
+      <tr><td><strong>Load imbalance</strong></td><td>Pages done by the busiest worker ÷ the average. 1.00 means the work was shared perfectly.</td></tr>
+      <tr><td><strong>PageRank</strong></td><td>A page is important if important pages link to it. This is the idea behind the original Google ranking.</td></tr>
+      <tr><td><strong>BM25</strong></td><td>A standard formula that scores how well a page's words match your search.</td></tr>
+    </tbody>
+  </table></div>
+</div>
+
+<div class="card section about-section" id="pdc">
+  <h2>PDC concepts in the code</h2>
+  <div class="table-wrap"><table class="concepts">
+    <thead><tr><th>Concept</th><th>Where</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Parallel processing</strong></td><td><code>engine.py</code></td><td>N workers crawl at the same time, either as threads (network waits overlap, because Python releases the GIL during I/O) or as separate processes (HTML parsing runs on several CPU cores).</td></tr>
+      <tr><td><strong>Task distribution</strong></td><td><code>frontier.py</code>, <code>urls.partition_of</code></td><td>Each URL goes to partition <code>crc32(host) % P</code>, so one worker owns each host. This is the same idea as Frontera's hash partitioner.</td></tr>
+      <tr><td><strong>Synchronization</strong></td><td><code>Frontier</code> lock + condition variable, <code>RobotsCache</code> per-host locks, <code>StorageWriter</code></td><td>Mutual exclusion protects the shared frontier. Workers sleep on a condition variable instead of busy-waiting, double-checked locking fetches each robots.txt once, and a single writer serialises database writes.</td></tr>
+      <tr><td><strong>Load balancing</strong></td><td><code>Frontier._try_pop</code></td><td><em>Static</em>: a worker only serves its own partition, so big sites overload one worker. <em>Dynamic</em>: an idle worker steals work from the fullest partition.</td></tr>
+      <tr><td><strong>Message passing</strong></td><td><code>engine._run_processes</code></td><td>In process mode, a coordinator owns the frontier and sends tasks to the workers and receives results through queues. No memory is shared.</td></tr>
+      <tr><td><strong>Producer / consumer + backpressure</strong></td><td><code>StorageWriter</code>, <code>frontier_max</code></td><td>Bounded queues make fast producers wait instead of using more and more memory.</td></tr>
+      <tr><td><strong>Termination detection</strong></td><td><code>Frontier._finished_locked</code></td><td>The crawl is done only when every partition is empty <em>and</em> no task is in flight, because a page still being fetched can add new links.</td></tr>
+      <tr><td><strong>Fault tolerance</strong></td><td><code>crawl_task</code>, dead-worker check</td><td>Network and parse errors are saved as error records. If a worker process dies, its tasks are marked failed and the crawl continues with the other workers.</td></tr>
+      <tr><td><strong>Speedup &amp; performance analysis</strong></td><td><code>metrics.py</code>, <code>benchmark.py</code></td><td>Speedup, efficiency, Karp–Flatt serial fraction, Amdahl prediction, utilisation and imbalance, shown on the Performance page.</td></tr>
+    </tbody>
+  </table></div>
+</div>
+
+<div class="card section about-section" id="arch">
   <h2>Architecture</h2>
 <div class="diagram">  seed URLs
       │
@@ -31,39 +156,8 @@
 </div>
 
 <div class="card section">
-  <h2>PDC concepts in the code</h2>
-  <div class="table-wrap"><table class="concepts">
-    <thead><tr><th>Concept</th><th>Where</th><th>What it does</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Parallel processing</strong></td><td><code>engine.py</code></td><td>N workers crawl at the same time, as threads (network waits overlap, the GIL is released during I/O) or as separate processes (HTML parsing runs on several CPU cores).</td></tr>
-      <tr><td><strong>Task distribution</strong></td><td><code>frontier.py</code>, <code>urls.partition_of</code></td><td>Each URL goes to partition <code>crc32(host) % P</code>, so one worker owns a host. Same idea as Frontera's hash partitioner.</td></tr>
-      <tr><td><strong>Synchronization</strong></td><td><code>Frontier</code> lock + condition variable, <code>RobotsCache</code> per-host locks, <code>StorageWriter</code></td><td>Mutual exclusion around the shared frontier, workers sleep on a condition instead of busy-waiting, double-checked locking fetches robots.txt once, a single writer serialises database writes.</td></tr>
-      <tr><td><strong>Load balancing</strong></td><td><code>Frontier._try_pop</code></td><td><em>Static</em>: a worker only serves its own partition (big sites overload one worker). <em>Dynamic</em>: an idle worker steals work from the fullest partition.</td></tr>
-      <tr><td><strong>Message passing</strong></td><td><code>engine._run_processes</code></td><td>In process mode a coordinator owns the frontier and sends tasks / receives results through queues. No memory is shared.</td></tr>
-      <tr><td><strong>Producer / consumer + backpressure</strong></td><td><code>StorageWriter</code>, <code>frontier_max</code></td><td>Bounded queues block fast producers instead of growing without limit.</td></tr>
-      <tr><td><strong>Termination detection</strong></td><td><code>Frontier._finished_locked</code></td><td>The crawl is done only when every partition is empty <em>and</em> no task is in flight, because an in-flight page can still add new links.</td></tr>
-      <tr><td><strong>Fault tolerance</strong></td><td><code>crawl_task</code>, dead-worker check</td><td>Network/parse errors become error records; if a worker process dies its tasks are failed and the crawl continues with the others.</td></tr>
-      <tr><td><strong>Speedup &amp; performance analysis</strong></td><td><code>metrics.py</code>, <code>benchmark.py</code></td><td>Speedup, efficiency, Karp–Flatt serial fraction, Amdahl prediction, utilisation and imbalance, shown on the Performance page.</td></tr>
-    </tbody>
-  </table></div>
-</div>
-
-<div class="card section">
-  <h2>Interactive features</h2>
-  <div class="table-wrap"><table class="concepts">
-    <tbody>
-      <tr><td><a href="/race"><strong>Speed race</strong></a></td><td>A 1-worker crawler and an N-worker crawler run at the same time on identical websites, so the speedup can be watched live.</td></tr>
-      <tr><td><a href="/graph"><strong>Link graph</strong></a></td><td>A force-directed map of the crawled pages: node size is PageRank, colour is the website.</td></tr>
-      <tr><td><a href="/insights"><strong>Insights</strong></a></td><td>Per-site statistics, response codes, link depth, fetch-time histogram, top pages and a topic cloud.</td></tr>
-      <tr><td><a href="/benchmark"><strong>Amdahl simulator</strong></a></td><td>Sliders for serial fraction, workers and coordination cost, drawn over the measured speedups.</td></tr>
-      <tr><td><a href="/search"><strong>Search</strong></a></td><td>Autocomplete, “did you mean” spelling correction, score explanations and related pages.</td></tr>
-    </tbody>
-  </table></div>
-</div>
-
-<div class="card section">
   <h2>Credits</h2>
   <p>The partitioned-frontier design (hash partitioning by host, per-host politeness, batching, backpressure) is inspired by
-    <a href="https://github.com/scrapinghub/frontera" target="_blank" rel="noopener">Frontera</a> (BSD-3, Scrapinghub). CrawlX is an independent implementation.</p>
+    <a href="https://github.com/scrapinghub/frontera" target="_blank" rel="noopener">Frontera</a> (BSD-3, Scrapinghub). CrawlX is an independent implementation. Charts are drawn with Chart.js (MIT).</p>
 </div>
 {% endblock %}

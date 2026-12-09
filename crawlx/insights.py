@@ -12,6 +12,7 @@ import threading
 from collections import Counter
 from typing import Dict, List, Optional
 
+from .demosite import demo_site_name
 from .storage import Database
 
 STOPWORDS = set("""
@@ -27,6 +28,46 @@ _WORD = re.compile(r"[a-zA-Z][a-zA-Z'-]{2,}")
 
 _vocab_cache: Dict[str, tuple] = {}
 _vocab_lock = threading.Lock()
+
+
+_names_cache: Dict[str, tuple] = {}
+_names_lock = threading.Lock()
+
+
+def site_names(db: Database) -> Dict[str, str]:
+    """``{host: readable website name}``.
+
+    Built-in demo sites get their topic name ("Databases Hub"); other websites
+    use the title of their home page ("Quotes to Scrape").  Cached for a few
+    seconds because templates ask for many names on one page.
+    """
+    import time
+    key = db.path
+    with _names_lock:
+        hit = _names_cache.get(key)
+        if hit and time.monotonic() - hit[0] < 5:
+            return hit[1]
+    names: Dict[str, str] = {}
+    with db.session() as c:
+        for host, title in c.execute(
+                "SELECT host, title FROM pages WHERE depth = 0 AND error IS NULL AND title != '' "
+                "ORDER BY id"):
+            if host not in names:
+                clean = re.split(r"\s+[-|\u2013\u2014:]\s+", title.strip())[0].strip()
+                names[host] = clean[:48] or host
+    for host in list(names):
+        names[host] = demo_site_name(host) or names[host]
+    with _names_lock:
+        _names_cache[key] = (time.monotonic(), names)
+    return names
+
+
+def site_name(db: Database, host: str) -> str:
+    return demo_site_name(host) or site_names(db).get(host) or host
+
+
+def is_local(host: str) -> bool:
+    return (host or "").split(":")[0] in ("127.0.0.1", "localhost")
 
 
 def _where(job_id: Optional[int], prefix: str = "") -> tuple:
@@ -66,6 +107,10 @@ def overview(db: Database, job_id: Optional[int] = None) -> dict:
         for word in _WORD.findall(" ".join(x or "" for x in t).lower()):
             if word not in STOPWORDS and not word.isdigit():
                 words[word] += 1
+    for h in hosts:
+        h["name"] = site_name(db, h["host"])
+    for p in top:
+        p["site"] = site_name(db, p["host"])
     return {"hosts": hosts, "status": status, "depth": depth, "top_pages": top, "fetch_ms": speed,
             "keywords": [{"word": w_, "n": n} for w_, n in words.most_common(60)]}
 
@@ -84,7 +129,8 @@ def link_graph(db: Database, limit: int = 250, job_id: Optional[int] = None) -> 
                 if dst in index and dst != src:
                     edges.append([index[src], index[dst]])
     hosts = sorted({n["host"] for n in nodes})
-    return {"nodes": nodes, "edges": edges, "hosts": hosts}
+    return {"nodes": nodes, "edges": edges, "hosts": hosts,
+            "names": {h: site_name(db, h) for h in hosts}}
 
 
 def _vocabulary(db: Database) -> tuple:

@@ -49,7 +49,7 @@
       <tbody>{% set maxpr = (data.top_pages[0].pagerank if data.top_pages else 1) or 1 %}
       {% for p in data.top_pages %}<tr>
         <td>{{ loop.index }}</td>
-        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis"><a href="/pages/{{ p.id }}">{{ p.title or p.url }}</a><br><span class="help mono">{{ p.host }}</span></td>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis"><a href="/pages/{{ p.id }}">{{ p.title or p.url }}</a><br><span class="help">{{ p.site }}</span></td>
         <td class="num">{{ p.inlinks }}</td>
         <td class="num bar-cell"><span class="bar" style="width:{{ (p.pagerank / maxpr * 100)|round }}%"></span><span>{{ p.pagerank | fmt(5) }}</span></td>
       </tr>{% else %}<tr><td colspan="4" class="empty">No pages yet.</td></tr>{% endfor %}</tbody>
@@ -57,9 +57,9 @@
   </div>
   <div class="card"><h3>Websites</h3>
     <div class="table-wrap"><table>
-      <thead><tr><th>Host</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Avg ms</th><th class="num">KB</th><th class="num">Depth</th></tr></thead>
+      <thead><tr><th>Website</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Avg ms</th><th class="num">KB</th><th class="num">Depth</th></tr></thead>
       <tbody>{% for h in data.hosts %}<tr>
-        <td><span style="display:inline-flex;align-items:center;gap:7px"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%"></i><a class="mono" href="/search?q=&site={{ h.host | urlencode }}">{{ h.host }}</a></span></td>
+        <td><span style="display:inline-flex;align-items:center;gap:7px"><i data-host="{{ h.host }}" style="width:9px;height:9px;border-radius:50%"></i><a href="/search?q=&site={{ h.host | urlencode }}">{{ h.name }}</a> <span class="help mono">{{ h.host }}</span></span></td>
         <td class="num">{{ h.pages }}</td><td class="num">{{ h.errors }}</td><td class="num">{{ h.avg_ms | fmt(0) }}</td>
         <td class="num">{{ (h.bytes / 1024) | fmt(0) }}</td><td class="num">{{ h.max_depth }}</td></tr>
       {% else %}<tr><td colspan="6" class="empty">No pages yet.</td></tr>{% endfor %}</tbody>
@@ -72,7 +72,7 @@ const D = {{ data | tojson }};
 document.querySelectorAll("[data-host]").forEach(el => el.style.background = CX.hostColor(el.dataset.host));
 document.addEventListener("DOMContentLoaded", () => {
   const hosts = D.hosts.slice(0, 12);
-  CX.chart("c-hosts", { type: "doughnut", data: { labels: hosts.map(h => h.host), datasets: [{ data: hosts.map(h => h.pages),
+  CX.chart("c-hosts", { type: "doughnut", data: { labels: hosts.map(h => h.name), datasets: [{ data: hosts.map(h => h.pages),
     backgroundColor: hosts.map(h => CX.hostColor(h.host)), borderColor: CX.css("--panel-solid"), borderWidth: 2 }] },
     options: { cutout: "62%", plugins: { legend: { position: "right", labels: { font: { size: 10 } } } } } });
   const sc = l => l === "200" ? "#10b981" : l.startsWith("3") ? "#06b6d4" : l.startsWith("4") ? "#f59e0b" : l === "robots.txt" ? "#8b5cf6" : "#ef4444";

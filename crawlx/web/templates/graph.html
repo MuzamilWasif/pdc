@@ -29,11 +29,14 @@ async function load(limit) {
   const hostIdx = Object.fromEntries(g.hosts.map((h, i) => [h, i]));
   const col = h => CX.palette[hostIdx[h] % CX.palette.length];
   const byId = {};
-  nodes = g.nodes.map((n, i) => { const a = i * 2.4, r = 20 + 8 * Math.sqrt(i);
-    return byId[n.id] = { ...n, x: Math.cos(a) * r, y: Math.sin(a) * r, vx: 0, vy: 0, r: 3.5 + 10 * Math.pow((n.pagerank - minPr) / ((maxPr - minPr) || 1), 0.7), c: col(n.host), deg: 0 }; });
+  // start each website's pages around their own point on a circle, so sites form clusters
+  const nh = Math.max(1, g.hosts.length), seen = {};
+  nodes = g.nodes.map((n, i) => { const hi = hostIdx[n.host] ?? 0, k = seen[n.host] = (seen[n.host] || 0) + 1;
+    const ca = hi / nh * 6.283, cr = nh > 1 ? 160 : 0, a = k * 2.4, r = 6 * Math.sqrt(k);
+    return byId[n.id] = { ...n, x: Math.cos(ca) * cr + Math.cos(a) * r, y: Math.sin(ca) * cr + Math.sin(a) * r, vx: 0, vy: 0, r: 3.5 + 10 * Math.pow((n.pagerank - minPr) / ((maxPr - minPr) || 1), 0.7), c: col(n.host), deg: 0 }; });
   edges = g.edges.map(([a, b]) => [byId[a], byId[b]]).filter(e => e[0] && e[1]);
   edges.forEach(([a, b]) => { a.deg++; b.deg++; });
-  document.getElementById("legend").innerHTML = g.hosts.map(h => `<span><i style="background:${col(h)}"></i>${CX.esc(h)}</span>`).join("");
+  document.getElementById("legend").innerHTML = g.hosts.map(h => `<span><i style="background:${col(h)}"></i>${CX.esc(g.names[h] || h)}</span>`).join("");
   document.getElementById("gstats").textContent = `${nodes.length} pages · ${edges.length} links`;
   alpha = 1; autoFit = true;
 }
@@ -41,13 +44,15 @@ function step() {
   if (alpha < 0.005) return;
   const n = nodes.length, rep = 2600;
   for (let i = 0; i < n; i++) { const a = nodes[i];
-    for (let j = i + 1; j < n; j++) { const b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + 0.01;
-      if (d2 > 250000) continue; const f = rep / d2 * alpha, d = Math.sqrt(d2); dx /= d; dy /= d;
+    for (let j = i + 1; j < n; j++) { const b = nodes[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = Math.max(dx * dx + dy * dy, 36);   // min distance 6: no huge kicks
+      if (d2 > 250000) continue; const f = rep / d2 * alpha, d = Math.sqrt(dx * dx + dy * dy) || 1; dx /= d; dy /= d;
       a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
   for (const [a, b] of edges) { const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 1, f = (d - 70) * 0.03 * alpha;
     a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; }
   for (const p of nodes) { if (p === drag?.node) continue; const g = p.deg ? 0.0025 : 0.02; p.vx -= p.x * g * alpha; p.vy -= p.y * g * alpha;
-    p.vx *= 0.82; p.vy *= 0.82; p.x += p.vx; p.y += p.vy; }
+    p.vx *= 0.82; p.vy *= 0.82;
+    const sp = Math.hypot(p.vx, p.vy); if (sp > 12) { p.vx *= 12 / sp; p.vy *= 12 / sp; }   // speed limit
+    p.x += p.vx; p.y += p.vy; }
   alpha *= 0.988;
 }
 function fitTarget() { const ext = nodes.map(p => Math.max(Math.abs(p.x), Math.abs(p.y)) + p.r).sort((a, b) => a - b);
